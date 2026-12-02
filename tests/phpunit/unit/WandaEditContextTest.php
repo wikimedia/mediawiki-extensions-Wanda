@@ -29,6 +29,8 @@ class WandaEditContextTest extends TestCase {
 		return [
 			[ 'wiki', [], false, false, null ],
 			[ 'wiki', [ 'wiki' ], false, false, 'wanda-context-source-disabled' ],
+			[ 'web', [], false, false, null ],
+			[ 'web', [ 'web' ], false, false, 'wanda-context-source-disabled' ],
 			[ 'cargo', [], false, false, 'wanda-context-source-unavailable' ],
 			[ 'cargo', [], true, false, 'wanda-context-source-permissions-unavailable' ],
 			[ 'smw', [], false, false, 'wanda-context-source-unavailable' ],
@@ -153,5 +155,29 @@ class WandaEditContextTest extends TestCase {
 	public function testContinuationIsExplicitEvenWithNoReadablePages(): void {
 		$this->assertSame( [ 'content' => "[TRUNCATED]\n", 'sources' => [], 'source' => 'wiki' ],
 			WandaEditContext::packWikiContext( [], 10000, true ) );
+	}
+
+	public function testPackWebContextIncludesUrlsAndRejectsLocalOrUnsafeHrefs(): void {
+		$result = WandaEditContext::packWebContext( [
+			[
+				'title' => 'Mayor Michelle Wu | Boston.gov',
+				'href' => 'https://www.boston.gov/mayor',
+				'content' => 'Michelle Wu serves as Mayor of Boston.',
+			],
+			[
+				'title' => 'Local Page Disguised As Web',
+				'href' => '/wiki/Internal_Page',
+				'content' => 'Should be rejected by packWebContext.',
+			],
+		], 10000 );
+
+		$this->assertSame( 'web', $result['source'] );
+		$this->assertSame(
+			[ [ 'title' => 'Mayor Michelle Wu | Boston.gov', 'href' => 'https://www.boston.gov/mayor' ] ],
+			$result['sources']
+		);
+		$this->assertStringContainsString( 'URL: https://www.boston.gov/mayor', $result['content'] );
+		$this->assertStringNotContainsString( 'Should be rejected', $result['content'] );
+		$this->assertStringStartsWith( "[TRUNCATED]\n", $result['content'] );
 	}
 }

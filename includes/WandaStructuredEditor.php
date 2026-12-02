@@ -110,18 +110,33 @@ class WandaStructuredEditor {
 		if ( !is_array( $citation ) ) {
 			return '';
 		}
-		$url = trim( (string)( $citation['url'] ?? $citation['href'] ?? '' ) );
+		if ( isset( $citation[0] ) ) {
+			$parts = [];
+			foreach ( $citation as $item ) {
+				$formatted = self::formatCitation( $item );
+				if ( $formatted !== '' ) {
+					$parts[] = $formatted;
+				}
+			}
+			return implode( '', $parts );
+		}
+		$url = preg_replace( '/\s+/', '', trim( (string)( $citation['url'] ?? $citation['href'] ?? '' ) ) );
 		$title = trim( (string)( $citation['title'] ?? '' ) );
+		$title = str_replace( [ '[', ']' ], [ '(', ')' ], $title );
+		$title = trim( (string)preg_replace( '/\s+/u', ' ', $title ) );
 		if ( $url === '' && $title === '' ) {
 			return '';
 		}
-		if ( $url !== '' && $title !== '' ) {
-			return "<ref>[{$url} {$title}]</ref>";
-		}
-		if ( $url !== '' ) {
+		if ( $url !== '' && preg_match( '~^https?://~i', $url ) ) {
+			if ( $title !== '' ) {
+				return "<ref>[{$url} {$title}]</ref>";
+			}
 			return "<ref>{$url}</ref>";
 		}
-		return "<ref>{$title}</ref>";
+		if ( $title !== '' ) {
+			return "<ref>{$title}</ref>";
+		}
+		return "<ref>{$url}</ref>";
 	}
 
 	/**
@@ -318,6 +333,9 @@ class WandaStructuredEditor {
 			$tplTitle = $targetTemplate !== '' ? $targetTemplate : 'Infobox';
 			$lines = [ '{{' . $tplTitle ];
 			foreach ( $fields as $k => $v ) {
+				if ( is_array( $v ) || is_object( $v ) ) {
+					continue;
+				}
 				$valStr = self::appendFieldCitation( (string)$v, $k, $citations );
 				$lines[] = '| ' . $k . ' = ' . $valStr;
 			}
@@ -450,6 +468,9 @@ class WandaStructuredEditor {
 
 		$pending = [];
 		foreach ( $fields as $k => $v ) {
+			if ( is_array( $v ) || is_object( $v ) ) {
+				continue;
+			}
 			$valStr = self::appendFieldCitation( (string)$v, $k, $citations );
 			$pending[self::normalizeKey( (string)$k )] = [
 				'key' => (string)$k,
@@ -609,9 +630,9 @@ class WandaStructuredEditor {
 			if ( !$headers ) {
 				$firstRow = reset( $rows );
 				if ( is_array( $firstRow ) && array_keys( $firstRow ) !== range( 0, count( $firstRow ) - 1 ) ) {
-					$headers = array_keys( array_filter( $firstRow, static function ( $k ) {
-						return $k !== '_citations';
-					}, ARRAY_FILTER_USE_KEY ) );
+					$headers = array_keys( array_filter( $firstRow, static function ( $v, $k ) {
+						return $k !== '_citations' && !( $k === 'citations' && is_array( $v ) );
+					}, ARRAY_FILTER_USE_BOTH ) );
 				}
 			}
 			$tableLines = [ '{| class="wikitable"' ];
@@ -827,9 +848,24 @@ class WandaStructuredEditor {
 						: '';
 					if ( $exKeyVal !== '' && self::normalizeKey( $exKeyVal ) === self::normalizeKey( $rowKeyVal ) ) {
 						foreach ( $mappedCells as $cIdx => $val ) {
-							if ( $val !== '' ) {
-								$exRow['cells'][$cIdx] = $val;
+							if ( $val === '' ) {
+								continue;
 							}
+							[ $inAttr, $cleanVal ] = self::splitCellAttrAndValue( $val );
+							if ( $inAttr !== '' ) {
+								$exRow['attrs'][$cIdx] = $inAttr;
+								$val = $cleanVal;
+							}
+							$normVal = self::normalizeKey( self::stripRefsAndLinks( $val ) );
+							if (
+								$cIdx === $keyColIdx
+								&& strpos( $val, '[[' ) === false
+								&& stripos( $val, '<ref' ) === false
+								&& $normVal === self::normalizeKey( $exKeyVal )
+							) {
+								continue;
+							}
+							$exRow['cells'][$cIdx] = $val;
 						}
 						$exRow['modified'] = true;
 						$updatedExisting = true;
@@ -904,11 +940,21 @@ class WandaStructuredEditor {
 	 * @return string[]
 	 */
 	private static function mapRowToColumns( array $row, array $columns ): array {
-		$citations = isset( $row['_citations'] ) && is_array( $row['_citations'] ) ? $row['_citations'] : [];
+		$citations = [];
+		if ( isset( $row['_citations'] ) && is_array( $row['_citations'] ) ) {
+			$citations = $row['_citations'];
+		} elseif ( isset( $row['citations'] ) && is_array( $row['citations'] ) ) {
+			$citations = $row['citations'];
+		}
 		unset( $row['_citations'] );
+		if ( isset( $row['citations'] ) && is_array( $row['citations'] ) ) {
+			unset( $row['citations'] );
+		}
 
 		if ( array_keys( $row ) === range( 0, count( $row ) - 1 ) || !$columns ) {
-			$cells = array_map( 'strval', array_values( $row ) );
+			$cells = array_map( static function ( $v ) {
+				return ( is_array( $v ) || is_object( $v ) ) ? '' : (string)$v;
+			}, array_values( $row ) );
 			foreach ( $citations as $colIdx => $cite ) {
 				if ( isset( $cells[$colIdx] ) && stripos( $cells[$colIdx], '<ref' ) === false ) {
 					$cells[$colIdx] .= self::formatCitation( $cite );
@@ -919,6 +965,9 @@ class WandaStructuredEditor {
 
 		$normRow = [];
 		foreach ( $row as $k => $v ) {
+			if ( is_array( $v ) || is_object( $v ) ) {
+				continue;
+			}
 			$valStr = self::appendFieldCitation( (string)$v, $k, $citations );
 			$normRow[self::normalizeKey( (string)$k )] = $valStr;
 		}
@@ -938,7 +987,8 @@ class WandaStructuredEditor {
 	 * @return string
 	 */
 	private static function stripRefsAndLinks( string $cell ): string {
-		$clean = preg_replace( '~<ref\b[^>]*>.*?</ref>~is', '', $cell );
+		$clean = preg_replace( '/<!--.*?-->/s', '', $cell );
+		$clean = preg_replace( '~<ref\b[^>]*>.*?</ref>~is', '', $clean );
 		$clean = preg_replace( '~\[\[(?:[^\]|]+\|)?([^\]]+)\]\]~', '$1', $clean );
 		return trim( $clean );
 	}
@@ -957,5 +1007,117 @@ class WandaStructuredEditor {
 			return [ $attr, $val ];
 		}
 		return [ '', trim( $rawCell ) ];
+	}
+
+	/**
+	 * Normalize LLM-generated wikitext:
+	 * - Strip conversational preamble on newly created pages ("Here is a table of...:")
+	 * - Wrap bare external URLs inside <ref>...</ref> in single square brackets [URL Label]
+	 * - Ensure a == References == / <references /> section exists when <ref> tags are used
+	 *   (or convert <ref>[URL Label]</ref> to inline ([URL Label]) links if Extension:Cite is not enabled)
+	 *
+	 * @param string $wikitext
+	 * @param bool $isNewPage
+	 * @param bool $citeEnabled
+	 * @param string $originalWikitext Optional pre-edit wikitext to avoid rewriting untouched refs
+	 * @return string
+	 */
+	public static function normalizeGeneratedWikitext(
+		string $wikitext,
+		bool $isNewPage = false,
+		bool $citeEnabled = true,
+		string $originalWikitext = ''
+	): string {
+		$text = str_replace( [ "\r\n", "\r" ], "\n", $wikitext );
+		$origNorm = str_replace( [ "\r\n", "\r" ], "\n", $originalWikitext );
+
+		$existingRefs = [];
+		if ( $origNorm !== '' && preg_match_all( '~<ref\b[^>]*>.*?</ref>~isu', $origNorm, $om ) ) {
+			foreach ( $om[0] as $origRef ) {
+				$existingRefs[$origRef] = true;
+			}
+		}
+
+		if ( $isNewPage ) {
+			$text = (string)preg_replace(
+				'/^\s*(?:sure[!,.]?\s+)?(?:here\s+(?:is|are)\s+[^\n:]{1,140}:\s*\n+)+(?=\{|\||=|!|\*|#|\'\'\')/iu',
+				'',
+				$text
+			);
+		}
+
+		$text = (string)preg_replace_callback(
+			'~<ref(\b[^>]*)>\s*(https?://[^\s<\[\]]+)(?:\s+([^<\[\]]+?))?\s*</ref>~iu',
+			static function ( array $m ) use ( $existingRefs ): string {
+				if ( isset( $existingRefs[$m[0]] ) ) {
+					return $m[0];
+				}
+				$attrs = $m[1];
+				$url = trim( $m[2] );
+				$rawLabel = isset( $m[3] ) ? trim( $m[3] ) : '';
+				if ( $rawLabel !== '' && preg_match( '~https?://~i', $rawLabel ) ) {
+					return $m[0];
+				}
+				$label = str_replace( [ '[', ']' ], [ '(', ')' ], $rawLabel );
+				if ( $label === '' ) {
+					$label = (string)( parse_url( $url, PHP_URL_HOST ) ?: $url );
+				}
+				return '<ref' . $attrs . '>[' . $url . ' ' . $label . ']</ref>';
+			},
+			$text
+		);
+
+		if ( stripos( $text, '<ref' ) !== false ) {
+			if ( $citeEnabled ) {
+				$hadNewRef = $origNorm === '' || stripos( $origNorm, '<ref' ) === false
+					|| substr_count( strtolower( $text ), '<ref' ) > substr_count( strtolower( $origNorm ), '<ref' );
+				if ( $hadNewRef ) {
+					$text = self::ensureReferencesSection( $text );
+				}
+			} else {
+				$text = (string)preg_replace_callback(
+					'~(\s*)(<ref\b[^>]*>\s*(\[https?://[^\]]+\]|\[\[[^\]]+\]\])\s*</ref>)~iu',
+					static function ( array $m ) use ( $existingRefs ): string {
+						if ( isset( $existingRefs[$m[2]] ) ) {
+							return $m[0];
+						}
+						return ' (' . $m[3] . ')';
+					},
+					$text
+				);
+				$origHadReferences = $origNorm !== ''
+					&& (bool)preg_match( '/<references\b|\{\{\s*reflist\b/i', $origNorm );
+				if (
+					!$origHadReferences
+					&& stripos( $text, '<ref>' ) === false
+					&& stripos( $text, '<ref ' ) === false
+				) {
+					$text = (string)preg_replace(
+						'~\n*==+\s*References\s*==+\s*\n*<references\s*/?>~iu',
+						'',
+						$text
+					);
+				}
+			}
+		}
+
+		return rtrim( $text );
+	}
+
+	/**
+	 * Append a References section with <references /> when <ref> tags exist without one.
+	 *
+	 * @param string $wikitext
+	 * @return string
+	 */
+	private static function ensureReferencesSection( string $wikitext ): string {
+		if ( preg_match( '/<references\b|\{\{\s*reflist\b/i', $wikitext ) ) {
+			return $wikitext;
+		}
+		$trimmed = rtrim( $wikitext );
+		if ( preg_match( '/^([\s\S]*?)(\n+(?:\[\[\s*Category\s*:[^\]\n]+\]\]\s*)+)$/iu', $trimmed, $m ) ) {
+			return rtrim( $m[1] ) . "\n\n== References ==\n<references />\n\n" . trim( $m[2] );
+		}
+		return $trimmed . "\n\n== References ==\n<references />";
 	}
 }

@@ -166,6 +166,7 @@ class APIChat extends ApiBase {
 		}
 		self::$enableCargoQueries = in_array( 'cargo', $requestedSources );
 		self::$enableSMWQueries = in_array( 'smw', $requestedSources );
+		$enableWebSearch = in_array( 'web', $requestedSources, true );
 
 		$selectedRAGNames = [];
 		foreach ( $requestedSources as $src ) {
@@ -382,6 +383,32 @@ class APIChat extends ApiBase {
 			}
 		}
 
+		// Web search retrieval
+		$webSources = [];
+		$webSteps = [];
+		$webContext = '';
+		if ( $enableWebSearch ) {
+			$cfg = $this->getConfig();
+			$webHandler = new WebSearchHandler(
+				(string)self::$llmProvider,
+				(string)self::$llmModel,
+				(string)self::$llmApiKey,
+				(string)self::$llmApiEndpoint,
+				$cfg->has( 'WandaWebSearchEndpoint' ) ? (string)( $cfg->get( 'WandaWebSearchEndpoint' ) ?? '' ) : '',
+				$cfg->has( 'WandaWebSearchMaxResults' ) ? (int)( $cfg->get( 'WandaWebSearchMaxResults' ) ?? 5 ) : 5,
+				$cfg->has( 'WandaWebSearchTimeout' ) ? (int)( $cfg->get( 'WandaWebSearchTimeout' ) ?? 15 ) : 15,
+				$cfg->has( 'HTTPProxy' ) ? (string)( $cfg->get( 'HTTPProxy' ) ?? '' ) : ''
+			);
+			$webResult = $webHandler->query( $userQuery, '', $conversationHistory );
+			$webSteps = $webResult['steps'] ?? [];
+			if ( !empty( $webResult['content'] ) ) {
+				$webContext = $webResult['content'];
+				$webSources = $webResult['sources'] ?? [];
+				wfDebugLog( 'Wanda', 'WebSearchHandler returned ' .
+					$webResult['num_results'] . ' results' );
+			}
+		}
+
 		$llmResult = $this->generateLLMResponse(
 			$userQuery,
 			$contextStr,
@@ -395,7 +422,8 @@ class APIChat extends ApiBase {
 			$wikidataContext,
 			$ragContext,
 			$externalWikiContext,
-			$smwContext
+			$smwContext,
+			$webContext
 		);
 		if ( !$llmResult ) {
 			$this->getResult()->addValue( null, "response", $this->msg( 'wanda-api-error-generation-failed' )->text() );
@@ -459,6 +487,9 @@ class APIChat extends ApiBase {
 		if ( !empty( $externalWikiSources ) ) {
 			$allSources = array_merge( $allSources, $externalWikiSources );
 		}
+		if ( !empty( $webSources ) ) {
+			$allSources = array_merge( $allSources, $webSources );
+		}
 		if ( !empty( $allSources ) ) {
 			$this->getResult()->addValue( null, "sources", $allSources );
 		}
@@ -473,6 +504,9 @@ class APIChat extends ApiBase {
 		}
 		if ( !empty( $externalWikiSteps ) ) {
 			$this->getResult()->addValue( null, "externalWikiSteps", $externalWikiSteps );
+		}
+		if ( !empty( $webSteps ) ) {
+			$this->getResult()->addValue( null, "webSteps", $webSteps );
 		}
 		$this->getResult()->addValue( null, "requestedSources", array_values( $requestedSources ) );
 		if ( !empty( $wikidataEntities ) ) {
@@ -1386,7 +1420,8 @@ class APIChat extends ApiBase {
 		$wikidataContext = '',
 		$ragContext = '',
 		$externalWikiContext = '',
-		$smwContext = ''
+		$smwContext = '',
+		$webContext = ''
 	) {
 		if ( !$userQuery ) {
 			return false;
@@ -1402,6 +1437,7 @@ class APIChat extends ApiBase {
 		$wikidataContext = trim( (string)$wikidataContext );
 		$ragContext = trim( (string)$ragContext );
 		$externalWikiContext = trim( (string)$externalWikiContext );
+		$webContext = trim( (string)$webContext );
 		$maxContextChars = self::$maxContextChars;
 
 		// Allocate budget across context sources so none is dropped silently.
@@ -1409,10 +1445,8 @@ class APIChat extends ApiBase {
 		$cargoBudgetCap = intdiv( $maxContextChars, 4 );
 		$smwBudgetCap = intdiv( $maxContextChars, 4 );
 		$ragBudgetCap = (int)round( $maxContextChars * 0.3 );
-		$externalWikiBudgetCap = max(
-			0,
-			$maxContextChars - $wikidataBudgetCap - $cargoBudgetCap - $smwBudgetCap - $ragBudgetCap
-		);
+		$externalWikiBudgetCap = intdiv( $maxContextChars, 3 );
+		$webBudgetCap = intdiv( $maxContextChars, 3 );
 
 		$wikidataBudget = 0;
 		if ( $wikidataContext !== '' ) {
@@ -1451,22 +1485,40 @@ class APIChat extends ApiBase {
 
 		$externalWikiBudget = 0;
 		if ( $externalWikiContext !== '' ) {
-			$externalWikiBudget = min(
-				$externalWikiBudgetCap,
-				$maxContextChars - strlen( $wikidataContext ) - strlen( $cargoContext ) -
-					strlen( $smwContext ) - strlen( $ragContext )
+			$externalWikiBudget = max(
+				0,
+				min(
+					$externalWikiBudgetCap,
+					$maxContextChars - strlen( $wikidataContext ) - strlen( $cargoContext ) -
+						strlen( $smwContext ) - strlen( $ragContext )
+				)
 			);
 			if ( strlen( $externalWikiContext ) > $externalWikiBudget ) {
-				$externalWikiContext = substr( $externalWikiContext, 0, $externalWikiBudget )
+				$externalWikiContext = mb_strcut( $externalWikiContext, 0, $externalWikiBudget, 'UTF-8' )
 					. "\n[...truncated...]";
+			}
+		}
+
+		$webBudget = 0;
+		if ( $webContext !== '' ) {
+			$webBudget = max(
+				0,
+				min(
+					$webBudgetCap,
+					$maxContextChars - strlen( $wikidataContext ) - strlen( $cargoContext ) -
+						strlen( $smwContext ) - strlen( $ragContext ) - strlen( $externalWikiContext )
+				)
+			);
+			if ( strlen( $webContext ) > $webBudget ) {
+				$webContext = mb_strcut( $webContext, 0, $webBudget, 'UTF-8' ) . "\n[...truncated...]";
 			}
 		}
 
 		$wikiBudget = max( 0, $maxContextChars - strlen( $wikidataContext ) -
 			strlen( $cargoContext ) - strlen( $smwContext ) - strlen( $ragContext ) -
-			strlen( $externalWikiContext ) );
+			strlen( $externalWikiContext ) - strlen( $webContext ) );
 		if ( $context !== '' && strlen( $context ) > $wikiBudget ) {
-			$context = substr( $context, 0, $wikiBudget ) . "\n[...truncated...]";
+			$context = mb_strcut( $context, 0, $wikiBudget, 'UTF-8' ) . "\n[...truncated...]";
 		}
 
 		$contextBlock = '';
@@ -1488,6 +1540,10 @@ class APIChat extends ApiBase {
 		if ( $externalWikiContext !== '' ) {
 			$contextBlock .= ( $contextBlock !== '' ? "\n\n" : '' )
 				. "Context from external public wikis (e.g. Wikipedia):\n" . $externalWikiContext;
+		}
+		if ( $webContext !== '' ) {
+			$contextBlock .= ( $contextBlock !== '' ? "\n\n" : '' )
+				. "Information from web search:\n" . $webContext;
 		}
 		if ( $context !== '' ) {
 			$contextBlock .= ( $contextBlock !== '' ? "\n\n" : '' )

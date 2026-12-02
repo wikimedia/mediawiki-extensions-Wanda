@@ -35,6 +35,7 @@ describe( 'ChatApp - text helpers', () => {
 		expect( vm.sourceLabel( 'wiki' ) ).toBe( 'Wiki' );
 		expect( vm.sourceLabel( 'publicknowledge' ) ).toBe( 'LLM Knowledge' );
 		expect( vm.sourceLabel( 'smw' ) ).toBe( 'Semantic MediaWiki' );
+		expect( vm.sourceLabel( 'web' ) ).toBe( 'Web' );
 		expect( vm.sourceLabel( 'RAG:Handbook' ) ).toBe( 'Handbook' );
 		expect( vm.sourceLabel( 'mystery' ) ).toBe( 'mystery' );
 	} );
@@ -227,11 +228,38 @@ describe( 'ChatApp - sendMessage', () => {
 		expect( vm.messages[ 1 ].role ).toBe( 'bot' );
 		expect( vm.messages[ 1 ].content ).toContain( 'Hello there' );
 		expect( vm.messages[ 1 ].content ).toContain(
-			'<a target="_blank" href="/wiki/Help_Page">Help Page</a>'
+			'<a target="_blank" rel="noopener noreferrer" href="/wiki/Help_Page">Help Page</a>'
 		);
 		expect( vm.messages[ 1 ].content ).toContain( '<b>Source</b>' );
 		expect( vm.inputText ).toBe( '' );
 		expect( vm.conversationHistory ).toHaveLength( 2 );
+	} );
+
+	test( 'rejects unsafe script source hrefs and formats winning webSteps cleanly', async () => {
+		const unsafeScheme = 'javascript' + ':';
+		global.__mwApiMock.post.mockResolvedValue( {
+			response: 'Web answer',
+			sources: [
+				{ title: 'Safe Web', href: 'https://example.org/guide', source: 'web' },
+				{ title: 'Evil Link', href: unsafeScheme + 'alert(1)', source: 'web' }
+			],
+			webSteps: [
+				{ strategy: 'gemini-google-search', query: 'Michelle Wu Boston', results: 0 },
+				{ strategy: 'duckduckgo-html', query: 'Michelle Wu Boston', results: 2 }
+			]
+		} );
+		const vm = factory().vm;
+		vm.inputText = 'test web';
+		await vm.sendMessage();
+
+		expect( vm.messages[ 1 ].content ).toContain(
+			'<a target="_blank" rel="noopener noreferrer" href="https://example.org/guide">Safe Web</a>'
+		);
+		expect( vm.messages[ 1 ].content ).not.toContain( unsafeScheme );
+		expect( vm.messages[ 1 ].steps ).toHaveLength( 1 );
+		expect( vm.formatStepDesc( vm.messages[ 1 ].steps[ 0 ] ) ).toBe(
+			'Queried DuckDuckGo for "Michelle Wu Boston" (2 results)'
+		);
 	} );
 
 	test( 'renders a public-knowledge response with the Public source line', async () => {

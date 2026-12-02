@@ -29,12 +29,20 @@ Rules:
   asks for a specific casing or the text is inside code/markup where case is meaningful.
 - If the current page wikitext below is empty, the page does not exist yet and you are
   creating it: write the complete wikitext for a new page that fulfils the instruction
-  and set "changed" to true.
+  and set "changed" to true. Do NOT include conversational preambles such as "Here is a
+  table of..." or "Sure, here are..." — start directly with wiki article content, headings,
+  or tables.
 - A "Supporting research" section may be provided below. It contains excerpts retrieved
   specifically to help you fulfil this instruction (for example: facts to insert into the
   page). You may use facts from it, but do not copy irrelevant material, and do not
-  fabricate facts beyond what the instruction and this research support. If the section is
-  empty, ignore it and rely only on the instruction and the current page wikitext.
+  fabricate facts beyond what the instruction and this research support. Whenever Supporting
+  research entries include a "URL:" line and you insert or update facts from them, you MUST
+  attach a citation for each added/updated field or row using "citations" / "_citations"
+  (for structured operations) or `<ref>[URL Title]</ref>` with single square brackets around
+  the URL and title (for prose/new-page edits) plus a `== References ==\n<references />`
+  section at the end of the page, unless the instruction explicitly asks for plain links
+  (e.g. `[URL Title]`) or no references. If the section is empty, ignore it and rely only
+  on the instruction and the current page wikitext.
 - Do NOT add commentary, explanations or markdown code fences.
 
 Respond with a single JSON object and nothing else.

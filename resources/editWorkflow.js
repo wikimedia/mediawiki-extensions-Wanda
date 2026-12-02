@@ -127,9 +127,19 @@ module.exports = {
       const sources = this.selectedValues.length ? [ ...this.selectedValues ] : [ 'wiki' ];
       this.messages.push( { role: 'user', content: this.escapeHtml( userText ), sources } );
       this.scrollToBottom();
-      const plan = this.postEdit( {
+      const planParams = {
         stage: 'plan', message: userText, title: this.editTarget.trim(), sources: sources.join( '|' )
-      } ).then( ( data ) => {
+      };
+      if ( this.conversationMemoryEnabled && Array.isArray( this.conversationHistory ) &&
+        this.conversationHistory.length > 0 ) {
+        planParams.conversationhistory = JSON.stringify(
+          this.conversationHistory.slice( -6 ).map( ( turn ) => ( {
+            role: String( ( turn && turn.role ) || '' ),
+            content: String( ( turn && turn.content ) || '' ).slice( 0, 1000 )
+          } ) )
+        );
+      }
+      const plan = this.postEdit( planParams ).then( ( data ) => {
         if ( run !== this.editRun ) {
           return;
         }

@@ -202,6 +202,92 @@ class WandaEditPlanner {
 	}
 
 	/**
+	 * Extract an explicitly named target page when the instruction asks to create
+	 * or edit a specific quoted page title (e.g. "in a new page called 'X'").
+	 *
+	 * When $requireNew is true (e.g. a target page is already pre-filled in the UI),
+	 * only explicit new-page creation clauses match so link mentions like
+	 * "Add a link to a page called 'Chicago'" never hijack the target page.
+	 *
+	 * @param string $instruction
+	 * @param bool $requireNew
+	 * @return string
+	 */
+	public static function extractExplicitTargetPage(
+		string $instruction,
+		bool $requireNew = false
+	): string {
+		$quoted = '[\'"\x{201c}\x{201d}\x{2018}\x{2019}]'
+			. '([^\'"\x{201c}\x{201d}\x{2018}\x{2019}\n\[\]|{}<>#]{1,200})'
+			. '[\'"\x{201c}\x{201d}\x{2018}\x{2019}]';
+		$named = '(?:called|named|titled|with\s+(?:the\s+)?title)\s+' . $quoted;
+
+		// 1. Explicit new-page creation clause ("in a new page called 'X'", "create a page called 'X'")
+		if ( preg_match(
+			'/\b(?:in|into|on)\s+(?:a\s+)?new\s+(?:wiki\s+)?(?:page|article)\s+' . $named
+			. '|(?:^|[,;]\s*|\band\s+)\s*(?:create|make|start|write)\s+(?:a\s+)?(?:new\s+)?(?:wiki\s+)?'
+			. '(?:page|article)\s+' . $named . '/iu',
+			$instruction,
+			$matches
+		) ) {
+			$candidate = $matches[1] !== '' ? $matches[1] : ( $matches[2] ?? '' );
+			return trim( $candidate );
+		}
+
+		if ( $requireNew ) {
+			return '';
+		}
+
+		// 2. Blank-target existing-page clause ("in the page called 'X'", never "link to a page called 'X'")
+		if ( preg_match(
+			'/(?<!\blink\s)(?<!\blinks\s)\b(?:in|into|on|edit|update)\s+(?:the\s+|a\s+)?(?:wiki\s+)?'
+			. '(?:page|article)\s+' . $named . '/iu',
+			$instruction,
+			$matches
+		) ) {
+			return trim( $matches[1] );
+		}
+		return '';
+	}
+
+	/**
+	 * Infer a new-page target title from recent chat history when the user switches from
+	 * Chat mode to Edit mode and asks to "create a (new) page about her / with this info"
+	 * without typing a title in the target input box.
+	 *
+	 * @param string $instruction
+	 * @param array<int,array{role?:string,content?:string}> $conversationHistory
+	 * @param bool $requireNew
+	 * @return string
+	 */
+	public static function extractHistoryNewPageTarget(
+		string $instruction,
+		array $conversationHistory,
+		bool $requireNew = false
+	): string {
+		if ( !$conversationHistory ) {
+			return '';
+		}
+		$newQualifier = $requireNew ? 'new\s+' : '(?:new\s+)?';
+		$contextNouns = 'info|information|details?|data|content|conversation|chat|summary|facts?';
+		$pattern = '/\b(?:create|make|start|write)\s+(?:a\s+|an\s+)?'
+			. $newQualifier
+			. '(?:wiki\s+)?(?:page|article)\s+'
+			. '(?:(?:about|for|on)\s+(?:him|her|it|them|this(?:\s+person|\s+topic)?)\b'
+			. '|(?:with|from|using|based\s+on)\s+(?:this|that|these|the\s+above)'
+			. '(?:\s+(?:' . $contextNouns . '))?\b)/iu';
+		if ( !preg_match( $pattern, $instruction ) ) {
+			return '';
+		}
+		$subjects = WebSearchHandler::extractHistorySubjects( $conversationHistory );
+		if ( !$subjects ) {
+			return '';
+		}
+		$candidate = preg_replace( '/[\[\]|{}<>#\n\r]/', '', $subjects[0] );
+		return trim( (string)$candidate );
+	}
+
+	/**
 	 * Whether the instruction explicitly asks for a wiki-wide change with no term to
 	 * search on (e.g. "on every page", "across the wiki", "site-wide").
 	 *

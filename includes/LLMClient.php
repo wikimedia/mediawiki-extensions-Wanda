@@ -407,7 +407,16 @@ class LLMClient {
 
 		$json = $response['json'];
 		$candidate = $json['candidates'][0] ?? [];
-		$text = $candidate['content']['parts'][0]['text'] ?? null;
+		$textParts = [];
+		foreach ( ( $candidate['content']['parts'] ?? [] ) as $part ) {
+			if ( !is_array( $part ) || !empty( $part['thought'] ) ) {
+				continue;
+			}
+			if ( isset( $part['text'] ) && is_string( $part['text'] ) ) {
+				$textParts[] = $part['text'];
+			}
+		}
+		$text = $textParts !== [] ? implode( '', $textParts ) : null;
 		$truncated = ( $candidate['finishReason'] ?? '' ) === 'MAX_TOKENS';
 		$usage = $json['usageMetadata'] ?? [];
 		$tokens = (int)( $usage['totalTokenCount'] ?? 0 ) ?: (int)(

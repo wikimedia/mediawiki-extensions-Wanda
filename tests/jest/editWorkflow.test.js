@@ -68,6 +68,32 @@ describe.each( [ [ 'ChatApp', ChatApp ], [ 'FloatingChat', FloatingChat ] ] )( '
 		expect( global.__mwApiMock.post ).not.toHaveBeenCalled();
 	} );
 
+	test( 'passes bounded conversationhistory to plan only when conversation memory is enabled', async () => {
+		const turns = [
+			{ role: 'user', content: 'Turn 1' },
+			{ role: 'assistant', content: 'Turn 2' },
+			{ role: 'user', content: 'Turn 3' },
+			{ role: 'assistant', content: 'Turn 4' },
+			{ role: 'user', content: 'Turn 5' },
+			{ role: 'assistant', content: 'Turn 6' },
+			{ role: 'user', content: 'Who is the current mayor of Boston?' },
+			{ role: 'assistant', content: 'Michelle Wu is the Mayor of Boston. ' + 'x'.repeat( 1200 ) }
+		];
+		vm.conversationMemoryEnabled = true;
+		vm.conversationHistory = turns;
+		vm.selectedValues = [ 'wiki', 'web' ];
+		post.mockResolvedValueOnce( plan( [ 'web' ] ) );
+		await vm.requestEdit( 'Create a new page about her' );
+		const sentHistory = JSON.parse( post.mock.calls[ 0 ][ 1 ].conversationhistory );
+		expect( sentHistory ).toHaveLength( 6 );
+		expect( sentHistory[ 5 ].content ).toHaveLength( 1000 );
+
+		vm.conversationMemoryEnabled = false;
+		post.mockResolvedValueOnce( plan( [ 'web' ] ) );
+		await vm.requestEdit( 'Create a new page about her' );
+		expect( post.mock.calls[ 1 ][ 1 ] ).not.toHaveProperty( 'conversationhistory' );
+	} );
+
 	test( 'defaults empty user sources to wiki but executes only approved sources, sequentially', async () => {
 		vm.selectedValues = [];
 		await planned( [ 'smw', 'RAG:Docs' ] );

@@ -29,19 +29,22 @@
           </div>
         </fieldset>
         <template v-if="hasStartedPreviews">
-          <section v-if="research.length">
+          <section v-if="research.length" class="wanda-edit-research">
             <h3>{{ msg( 'wanda-edit-research' ) }}</h3>
-            <ul>
-              <li v-for="item in research" :key="item.source">
-                {{ item.source }} — {{ msg( 'wanda-edit-research-' + item.status ) }}
-                <p v-if="item.error" role="alert">{{ item.error }}</p>
-                <ul v-if="item.sources.length">
-                  <li v-for="(source, index) in item.sources" :key="index">
-                    <a :href="safeUrl( source.href, source.title )" target="_blank" rel="noopener noreferrer">{{ source.title }}</a>
-                  </li>
-                </ul>
-              </li>
-            </ul>
+            <div v-for="item in research" :key="item.source" class="wanda-edit-research-item">
+              <div class="wanda-edit-research-header">
+                <span class="wanda-edit-research-source">{{ sourceLabel( item.source ) }}</span>
+                <cdx-info-chip :status="researchChipStatus( item.status )">
+                  {{ msg( 'wanda-edit-research-' + item.status ) }}
+                </cdx-info-chip>
+              </div>
+              <p v-if="item.error" role="alert">{{ item.error }}</p>
+              <ul v-if="item.sources.length" class="wanda-edit-research-links">
+                <li v-for="(source, index) in item.sources" :key="index">
+                  <a :href="safeUrl( source.href, source.title )" target="_blank" rel="noopener noreferrer">{{ source.title }}</a>
+                </li>
+              </ul>
+            </div>
           </section>
           <template v-for="(page, index) in pages" :key="index">
             <section v-if="page.selected || page.status !== 'pending'" class="wanda-edit-proposal">
@@ -104,11 +107,11 @@
 </template>
 
 <script>
-const { CdxButton, CdxDialog } = require( '../../codex.js' );
+const { CdxButton, CdxDialog, CdxInfoChip } = require( '../../codex.js' );
 
 module.exports = exports = {
   name: 'EditReview',
-  components: { CdxButton, CdxDialog },
+  components: { CdxButton, CdxDialog, CdxInfoChip },
   props: {
     open: Boolean,
     plan: { type: Object, default: null },
@@ -144,6 +147,28 @@ module.exports = exports = {
         return this.msg( page.result.new ? 'wanda-edit-created' : 'wanda-edit-success' );
       }
       return this.msg( page.status === 'nochange' ? 'wanda-edit-no-change' : 'wanda-edit-status-' + page.status );
+    },
+    sourceLabel( source ) {
+      const known = [ 'wiki', 'web', 'smw', 'cargo', 'externalwiki' ];
+      if ( known.includes( source ) ) {
+        return this.msg( 'wanda-edit-source-' + source );
+      }
+      if ( typeof source === 'string' && source.startsWith( 'RAG:' ) ) {
+        return source.slice( 4 );
+      }
+      if ( typeof source === 'string' && source.length > 0 ) {
+        return source.charAt( 0 ).toUpperCase() + source.slice( 1 );
+      }
+      return String( source || '' );
+    },
+    researchChipStatus( status ) {
+      if ( status === 'done' ) {
+        return 'success';
+      }
+      if ( status === 'failed' ) {
+        return 'error';
+      }
+      return 'notice';
     },
     safeUrl( href, title ) {
       // Reject executable/data URLs, including whitespace-obfuscated schemes.

@@ -20,6 +20,7 @@ use MediaWiki\Title\Title;
 use MediaWiki\WikiMap\WikiMap;
 use MediaWikiIntegrationTestCase;
 use RequestContext;
+use RuntimeException;
 use User;
 use WikitextContent;
 
@@ -552,5 +553,131 @@ class APIEditTest extends MediaWikiIntegrationTestCase {
 		[ $threw, $key ] = $this->doWandaEdit( [ 'confirm' => 1, 'proposalid' => $id ] );
 		$this->assertTrue( $threw );
 		$this->assertSame( 'wanda-api-error-edit-disabled', $key );
+	}
+
+	public function testWebResearchContextAndExplicitNewPageTarget(): void {
+		$context = new RequestContext();
+		$context->setUser( $this->getTestUser()->getUser() );
+		$handler = $this->createMock( WandaEditHandler::class );
+		$retrieval = $this->createMock( WandaEditContext::class );
+		$retrieval->method( 'availableSources' )->willReturn( [ 'wiki', 'web' ] );
+		$retrieval->expects( $this->once() )->method( 'retrieve' )
+			->with( 'five Thai restaurants in Sao Paulo, Brazil', 'web' )
+			->willReturn( [
+				'source' => 'web',
+				'content' => "### Best Thai in Sao Paulo | Guide\nURL: https://example.com/sp-thai\nThai E-San.",
+				'sources' => [
+					[
+						'title' => 'Best Thai in Sao Paulo | Guide',
+						'href' => 'https://example.com/sp-thai',
+					],
+				],
+			] );
+
+		$service = $this->getMockBuilder( WandaEditService::class )
+			->setConstructorArgs( [ $context, $this->store, $handler ] )
+			->onlyMethods( [ 'createContext', 'rateLimit' ] )->getMock();
+		$service->method( 'createContext' )->willReturn( $retrieval );
+
+		$instruction = "Do a Google search to find five Thai restaurants in Sao Paulo, Brazil, "
+			. "and make a bulleted list of their names, with each name as a link, "
+			. "in a new page called 'Thai restaurants in Sao Paulo'";
+		$planned = $service->plan( $instruction, '', [ 'wiki', 'web' ] );
+
+		$this->assertSame( 'single: Thai restaurants in Sao Paulo', $planned['scope'] );
+		$this->assertSame( [ [ 'title' => 'Thai restaurants in Sao Paulo' ] ], $planned['candidates'] );
+		$this->assertSame( [ 'web' ], $planned['sources'] );
+
+		$ctxResult = $service->retrieveContext( $planned['batchid'], 'web' );
+		$this->assertTrue( $ctxResult['complete'] );
+		$this->assertSame( 'https://example.com/sp-thai', $ctxResult['sources'][0]['href'] );
+	}
+
+	public function testExplicitNewPageTargetOverridesPrefilledTitleAndRejectsUnsafeWebCitations(): void {
+		$context = new RequestContext();
+		$context->setUser( $this->getTestUser()->getUser() );
+		$handler = $this->createMock( WandaEditHandler::class );
+		$retrieval = $this->createMock( WandaEditContext::class );
+		$retrieval->method( 'availableSources' )->willReturn( [ 'wiki', 'web' ] );
+		$retrieval->expects( $this->once() )->method( 'retrieve' )
+			->willReturn( [
+				'source' => 'web',
+				'content' => "### Bad\nURL: http://127.0.0.1/secret\nData.",
+				'sources' => [
+					[
+						'title' => 'Bad',
+						'href' => 'http://127.0.0.1/secret',
+					],
+				],
+			] );
+
+		$service = $this->getMockBuilder( WandaEditService::class )
+			->setConstructorArgs( [ $context, $this->store, $handler ] )
+			->onlyMethods( [ 'createContext', 'rateLimit' ] )->getMock();
+		$service->method( 'createContext' )->willReturn( $retrieval );
+
+		$instruction = "Search the web for ramen shops in a new page called 'Ramen in Tokyo'";
+		$planned = $service->plan( $instruction, 'Main Page', [ 'wiki', 'web' ] );
+
+		$this->assertSame( 'single: Ramen in Tokyo', $planned['scope'] );
+		$this->assertSame( [ [ 'title' => 'Ramen in Tokyo' ] ], $planned['candidates'] );
+
+		$this->expectException( RuntimeException::class );
+		$this->expectExceptionMessage( 'wanda-edit-permission' );
+		$service->retrieveContext( $planned['batchid'], 'web' );
+	}
+
+	public function testConfirmSucceedsWhenNewTextHasTrailingNewlines(): void {
+		$title = 'Wanda trailing newline save test';
+		$this->newText = "Line 1\nLine 2\n\n";
+		$id = $this->previewProposal( $title );
+
+		[ $threw, $key, $data ] = $this->doWandaEdit( [
+			'confirm' => 1,
+			'proposalid' => $id,
+		] );
+		$this->assertFalse( $threw, $key );
+		$this->assertSame( 'success', $data['result'] );
+		$revision = MediaWikiServices::getInstance()->getRevisionLookup()->getRevisionById( $data['newrevid'] );
+		$this->assertSame( "Line 1\nLine 2", $revision->getContent( SlotRecord::MAIN )->getText() );
+	}
+
+	public function testPlanCarriesOverChatHistoryForPronounNewPageAndWebDisambiguation(): void {
+		$context = new RequestContext();
+		$context->setUser( $this->getTestUser()->getUser() );
+		$handler = $this->createMock( WandaEditHandler::class );
+		$retrieval = $this->createMock( WandaEditContext::class );
+		$retrieval->method( 'availableSources' )->willReturn( [ 'wiki', 'web' ] );
+		$retrieval->expects( $this->once() )->method( 'retrieve' )
+			->with( 'Michelle Wu Mayor of Boston', 'web' )
+			->willReturn( [
+				'source' => 'web',
+				'content' => "### Michelle Wu - Boston.gov\nURL: https://www.boston.gov/mayor\nMayor of Boston.",
+				'sources' => [
+					[
+						'title' => 'Michelle Wu - Boston.gov',
+						'href' => 'https://www.boston.gov/mayor',
+					],
+				],
+			] );
+
+		$service = $this->getMockBuilder( WandaEditService::class )
+			->setConstructorArgs( [ $context, $this->store, $handler ] )
+			->onlyMethods( [ 'createContext', 'rateLimit' ] )->getMock();
+		$service->method( 'createContext' )->willReturn( $retrieval );
+
+		$history = [
+			[ 'role' => 'user', 'content' => 'Who is the current mayor of Boston?' ],
+			[ 'role' => 'assistant', 'content' => 'Michelle Wu is the current Mayor of Boston.' ],
+		];
+		$planned = $service->plan( 'Create a new page about her', '', [ 'wiki', 'web' ], $history );
+
+		$this->assertSame( 'single: Michelle Wu', $planned['scope'] );
+		$this->assertSame( [ [ 'title' => 'Michelle Wu' ] ], $planned['candidates'] );
+		$this->assertSame( [ 'web' ], $planned['sources'] );
+
+		$ctxResult = $service->retrieveContext( $planned['batchid'], 'web' );
+		$this->assertTrue( $ctxResult['complete'] );
+		$this->assertSame( 'https://www.boston.gov/mayor', $ctxResult['sources'][0]['href'] );
 	}
 }

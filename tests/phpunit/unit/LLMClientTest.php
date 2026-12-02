@@ -309,6 +309,24 @@ class LLMClientTest extends MediaWikiUnitTestCase {
 		$this->assertTrue( $result['truncated'] );
 	}
 
+	public function testGeminiSkipsThoughtParts() {
+		$client = $this->newClient( 'gemini', [ $this->okResponse( [
+			'candidates' => [ [
+				'content' => [
+					'parts' => [
+						[ 'text' => 'Internal reasoning monologue...', 'thought' => true ],
+						[ 'text' => '{"changed":true,"newtext":"Hello"}' ],
+					]
+				]
+			] ]
+		] ) ] );
+
+		$this->assertSame(
+			'{"changed":true,"newtext":"Hello"}',
+			$client->complete( 'prompt', 500, 0.1 )
+		);
+	}
+
 	public function testGeminiTruncatedResponseWithoutText() {
 		$client = $this->newClient( 'gemini', [ $this->okResponse( [
 			'candidates' => [ [ 'finishReason' => 'MAX_TOKENS' ] ]

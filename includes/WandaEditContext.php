@@ -18,14 +18,15 @@ use WikitextContent;
  * Read-only, single-source context retrieval. The main API calls this once per
  * selected source and stores the returned snapshot on its batch. Sources are
  * citations, NEVER edit targets. No final APIChat answer, request LLM overrides,
- * model-invented titles, arbitrary URL fetching, or search snippets are used.
+ * model-invented titles, or unchecked arbitrary URL fetching are used.
  *
  * Native wiki retrieval uses WandaAllowedNamespaces ([] = all real namespaces),
  * WandaMaxContextChars (default 10000, hard cap 50000, minimum 128), and
  * WandaDisabledSources. Work is bounded to one search and five page reads.
- * Core owns search/DB timeouts; this service cannot interrupt in-process queries.
+ * Web retrieval ('web') uses WebSearchHandler with server-side config only,
+ * bounded response sizes/timeouts, and SSRF-validated external http(s) URLs.
  *
- * The existing optional handlers cannot safely satisfy this contract unmodified:
+ * The remaining optional handlers cannot safely satisfy this contract unmodified:
  * - CargoQueryHandler::query passes private aggregates through without provenance.
  * - SMWQueryHandler::query has no requesting authority or per-value read gate.
  * - WikibaseQueryHandler::query has no enforced LIMIT, permits SERVICE, and lacks
@@ -36,7 +37,6 @@ use WikitextContent;
  * Safe adapters need changes outside this service. They must use configured LLM
  * settings only, maxQuerySteps = 1, row/response bounds, validated provenance,
  * authority-aware results, and bounded configured timeouts before being enabled.
- * No LLM/network adapter is advertised here until those guarantees exist.
  */
 class WandaEditContext {
 
@@ -53,7 +53,13 @@ class WandaEditContext {
 
 	/** Only keys that retrieve() can actually serve are advertised. */
 	public function availableSources(): array {
-		return $this->sourceError( 'wiki' ) === null ? [ 'wiki' ] : [];
+		$sources = [];
+		foreach ( [ 'wiki', 'web' ] as $source ) {
+			if ( $this->sourceError( $source ) === null ) {
+				$sources[] = $source;
+			}
+		}
+		return $sources;
 	}
 
 	/**
@@ -73,6 +79,10 @@ class WandaEditContext {
 			throw new RuntimeException( 'wanda-context-invalid-query' );
 		}
 		$maxChars = self::normalizeMaxChars( (int)$this->config( 'WandaMaxContextChars', 10000 ) );
+		if ( $source === 'web' ) {
+			$records = $this->searchWeb( $query );
+			return self::packWebContext( $records, $maxChars, count( $records ) > self::MAX_PAGES );
+		}
 		$namespaces = WandaPageDiscovery::normalizeNamespaces(
 			(array)$this->config( 'WandaAllowedNamespaces', [] ),
 			MediaWikiServices::getInstance()->getNamespaceInfo()->getValidNamespaces()
@@ -155,7 +165,7 @@ class WandaEditContext {
 		if ( in_array( $source, $disabled, true ) ) {
 			return 'wanda-context-source-disabled';
 		}
-		if ( $source === 'wiki' ) {
+		if ( $source === 'wiki' || $source === 'web' ) {
 			return null;
 		}
 		if ( $source === 'publicknowledge' || strncmp( $source, 'RAG:', 4 ) === 0 ) {
@@ -191,6 +201,22 @@ class WandaEditContext {
 			throw new RuntimeException( 'wanda-context-query-failed' );
 		}
 		return $data;
+	}
+
+	/**
+	 * Retrieve bounded web search records using configured server-side settings only.
+	 *
+	 * @param string $query
+	 * @return array<int,array{title:string,href:string,content:string}>
+	 */
+	protected function searchWeb( string $query ): array {
+		try {
+			$handler = WebSearchHandler::fromConfig( $this->context->getConfig() );
+			$result = $handler->query( $query );
+			return is_array( $result['records'] ?? null ) ? $result['records'] : [];
+		} catch ( \Throwable $e ) {
+			throw new RuntimeException( 'wanda-context-query-failed' );
+		}
 	}
 
 	/** Do not silently exceed small configured budgets to fit a truncation notice. */
@@ -266,6 +292,56 @@ class WandaEditContext {
 			'content' => ( $truncated ? self::TRUNCATED : '' ) . $content,
 			'sources' => $sources,
 			'source' => 'wiki',
+		];
+	}
+
+	/**
+	 * Normalize external web search records into a bounded context block with explicit URLs.
+	 *
+	 * @param array $records
+	 * @param int $maxChars
+	 * @param bool $truncated
+	 * @return array
+	 */
+	public static function packWebContext( array $records, int $maxChars, bool $truncated = false ): array {
+		$maxChars = self::normalizeMaxChars( $maxChars );
+		$truncated = $truncated || count( $records ) > self::MAX_PAGES;
+		$content = '';
+		$sources = [];
+		$seen = [];
+		$budget = $maxChars - mb_strlen( self::TRUNCATED, 'UTF-8' );
+		foreach ( array_slice( $records, 0, self::MAX_PAGES ) as $record ) {
+			if ( !is_array( $record ) || !is_string( $record['title'] ?? null )
+				|| !is_string( $record['href'] ?? null ) || !is_string( $record['content'] ?? null )
+				|| !WebSearchHandler::isSafeExternalUrl( $record['href'] )
+				|| trim( $record['title'] ) === ''
+				|| strlen( $record['title'] ) > 1024
+				|| !mb_check_encoding( $record['title'] . $record['content'], 'UTF-8' )
+				|| preg_match( '/[\x00-\x1f\x7f]/', $record['title'] )
+			) {
+				$truncated = true;
+				continue;
+			}
+			if ( isset( $seen[$record['href']] ) || trim( $record['content'] ) === '' ) {
+				continue;
+			}
+			$seen[$record['href']] = true;
+			$header = ( $content === '' ? "[Web search sample; not exhaustive.]\n" : "\n\n" )
+				. '### ' . $record['title'] . "\nURL: " . $record['href'] . "\n";
+			$remaining = $budget - mb_strlen( $content . $header, 'UTF-8' );
+			if ( $remaining < 1 ) {
+				$truncated = true;
+				break;
+			}
+			$length = min( $remaining, self::MAX_PAGE_CHARS );
+			$truncated = $truncated || mb_strlen( $record['content'], 'UTF-8' ) > $length;
+			$content .= $header . mb_substr( $record['content'], 0, $length, 'UTF-8' );
+			$sources[] = [ 'title' => $record['title'], 'href' => $record['href'] ];
+		}
+		return [
+			'content' => ( $truncated ? self::TRUNCATED : '' ) . $content,
+			'sources' => $sources,
+			'source' => 'web',
 		];
 	}
 }

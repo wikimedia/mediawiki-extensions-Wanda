@@ -50,9 +50,26 @@ class WandaEditService {
 	}
 
 	/** @return array Public batch metadata, never model-generated candidate titles. */
-	public function plan( string $message, string $titleText, array $sources ): array {
+	public function plan(
+		string $message,
+		string $titleText,
+		array $sources,
+		array $conversationHistory = []
+	): array {
 		$this->checkAccess();
 		$this->instruction( $message );
+		$hasPrefilled = trim( $titleText ) !== '';
+		$explicitTitle = WandaEditPlanner::extractExplicitTargetPage( $message, $hasPrefilled );
+		if ( $explicitTitle === '' && $conversationHistory ) {
+			$explicitTitle = WandaEditPlanner::extractHistoryNewPageTarget(
+				$message,
+				$conversationHistory,
+				$hasPrefilled
+			);
+		}
+		if ( $explicitTitle !== '' ) {
+			$titleText = $explicitTitle;
+		}
 		$single = trim( $titleText ) !== '';
 		$title = $single ? $this->target( $titleText ) : null;
 		if ( $title ) {
@@ -76,10 +93,41 @@ class WandaEditService {
 				) {
 					throw new RuntimeException( 'wanda-edit-source-unsupported' );
 				}
-				$required[] = $source;
+				if ( in_array( $source, $plan['sources'], true ) ) {
+					$required[] = $source;
+				}
 			}
 			if ( !$required ) {
 				throw new RuntimeException( 'wanda-edit-context-required' );
+			}
+		}
+		if ( in_array( 'web', $required, true ) ) {
+			$plan['researchQuery'] = WebSearchHandler::extractSearchQuery(
+				$plan['researchQuery'],
+				$title ? $title->getPrefixedText() : ''
+			);
+			if ( $conversationHistory ) {
+				$plan['researchQuery'] = WebSearchHandler::disambiguateEditSearchQuery(
+					$plan['researchQuery'],
+					$message,
+					$conversationHistory
+				);
+			}
+		}
+		if ( $conversationHistory ) {
+			$subjects = WebSearchHandler::extractHistorySubjects( $conversationHistory );
+			$contextNouns = 'info|information|data|details?|content|facts?|summary|conversation|chat';
+			if (
+				$subjects
+				&& preg_match(
+					'/\b(?:he|him|his|she|her|hers|they|them|their)\b'
+					. '|\b(?:with|from|using|based\s+on)\s+(?:this|that|these|the\s+above)\b'
+					. '|\b(?:this|that|these|the\s+above)\s+(?:' . $contextNouns . ')\b/iu',
+					$message
+				)
+			) {
+				$subjectSummary = implode( ', ', array_slice( $subjects, 0, 2 ) );
+				$plan['subjectHint'] = '(Subject from prior conversation: ' . $subjectSummary . ')';
 			}
 		}
 		$plan['sources'] = $required;
@@ -183,7 +231,14 @@ class WandaEditService {
 			$this->rateLimit();
 			$batch['previews'][$name] = false;
 			$this->store->update( 'batch', $batchId, $this->owner, $batch );
-			$result = $this->generate( $title, $batch['plan']['instruction'], $contextText, $citations, $summary );
+			$result = $this->generate(
+				$title,
+				$batch['plan']['instruction'],
+				$contextText,
+				$citations,
+				$summary,
+				(string)( $batch['plan']['subjectHint'] ?? '' )
+			);
 			$batch['previews'][$name] = $result;
 			$this->store->update( 'batch', $batchId, $this->owner, $batch );
 			return $result;
@@ -201,17 +256,32 @@ class WandaEditService {
 	}
 
 	private function generate(
-		Title $title, string $message, string $context, array $sources, string $summary
+		Title $title,
+		string $message,
+		string $context,
+		array $sources,
+		string $summary,
+		string $subjectHint = ''
 	): array {
 		// Text and base revision come from the SAME public RevisionRecord.
 		$base = $this->snapshot( $title );
-		$proposal = $this->handler->proposeEdit( $message, $base['text'], $context );
+		$promptInstruction = $subjectHint !== '' ? $message . ' ' . $subjectHint : $message;
+		$proposal = $this->handler->proposeEdit( $promptInstruction, $base['text'], $context );
 		if ( !empty( $proposal['failed'] ) || !is_bool( $proposal['changed'] ?? null )
 			|| ( $proposal['changed'] && !is_string( $proposal['newtext'] ?? null ) )
 		) {
 			throw new RuntimeException( 'wanda-edit-generation-failed' );
 		}
-		$newText = $proposal['newtext'] ?? $base['text'];
+		$citeEnabled = !class_exists( \ExtensionRegistry::class )
+			|| \ExtensionRegistry::getInstance()->isLoaded( 'Cite' );
+		$newText = is_string( $proposal['newtext'] ?? null )
+			? WandaStructuredEditor::normalizeGeneratedWikitext(
+				$proposal['newtext'],
+				$base['pageid'] === 0,
+				$citeEnabled,
+				$base['text']
+			)
+			: $base['text'];
 		$this->checkSize( $newText );
 		if ( ( new WikitextContent( $newText ) )->isRedirect() ) {
 			throw new RuntimeException( 'wanda-edit-notitle' );
@@ -295,7 +365,9 @@ class WandaEditService {
 				}
 				try {
 					$this->assertBase( $this->snapshot( $title ), $proposal );
-					if ( !( $content instanceof WikitextContent ) || $content->getText() !== $proposal['newtext'] ) {
+					if ( !( $content instanceof WikitextContent )
+						|| rtrim( $content->getText() ) !== rtrim( $proposal['newtext'] )
+					) {
 						throw new RuntimeException( 'wanda-edit-stale' );
 					}
 				} catch ( RuntimeException $e ) {
@@ -326,7 +398,7 @@ class WandaEditService {
 		$revision = $this->latest( $title );
 		$content = $revision ? $revision->getContent( SlotRecord::MAIN, RevisionRecord::FOR_PUBLIC ) : null;
 		if ( !$revision || !( $content instanceof WikitextContent )
-			|| $content->getText() !== $proposal['newtext']
+			|| rtrim( $content->getText() ) !== rtrim( $proposal['newtext'] )
 			|| (int)$revision->getParentId() !== $proposal['baseRevId']
 			|| $revision->getUser( RevisionRecord::FOR_PUBLIC ) === null
 			|| (int)$revision->getUser( RevisionRecord::FOR_PUBLIC )->getId() !== $proposal['user']
@@ -425,7 +497,18 @@ class WandaEditService {
 	/** Recheck research read permissions before returning cached derived content. */
 	private function checkCitations( array $sources ): void {
 		foreach ( $sources as $source ) {
-			$title = Title::newFromText( $source['title'] );
+			$titleText = is_string( $source['title'] ?? null ) ? trim( $source['title'] ) : '';
+			$href = is_string( $source['href'] ?? null ) ? trim( $source['href'] ) : '';
+			if ( $titleText === '' || $href === '' || !WandaEditContext::isSafeHref( $href ) ) {
+				throw new RuntimeException( 'wanda-edit-permission' );
+			}
+			if ( $href[0] !== '/' ) {
+				if ( !WebSearchHandler::isSafeExternalUrl( $href ) ) {
+					throw new RuntimeException( 'wanda-edit-permission' );
+				}
+				continue;
+			}
+			$title = Title::newFromText( $titleText );
 			if ( !$title || $title->isExternal()
 				|| !$this->context->getAuthority()->authorizeRead( 'read', $title )
 			) {

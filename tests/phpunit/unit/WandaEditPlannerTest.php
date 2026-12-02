@@ -120,4 +120,104 @@ class WandaEditPlannerTest extends TestCase {
 			$this->scope( 'Change all pages about artificial intelligence models by adding [[Category:AI]]' )
 		);
 	}
+
+	public function testExtractsExplicitTargetPageFromNewPageInstruction(): void {
+		$this->assertSame(
+			'Thai restaurants in Sao Paulo',
+			WandaEditPlanner::extractExplicitTargetPage(
+				"Do a Google search to find five Thai restaurants in Sao Paulo, Brazil, "
+				. "and make a bulleted list of their names, with each name as a link, "
+				. "in a new page called 'Thai restaurants in Sao Paulo'"
+			)
+		);
+		$this->assertSame(
+			'Famous Bridges',
+			WandaEditPlanner::extractExplicitTargetPage(
+				'Create a new page named "Famous Bridges" with a table of suspension bridges'
+			)
+		);
+		$this->assertSame(
+			'',
+			WandaEditPlanner::extractExplicitTargetPage( 'Find all pages about bridges and add a category' )
+		);
+		// Link mention ("link to a page called 'Chicago'") must NOT hijack a pre-filled or blank target
+		$this->assertSame(
+			'',
+			WandaEditPlanner::extractExplicitTargetPage(
+				"Add a See also link to a page called 'Chicago'",
+				true
+			)
+		);
+		$this->assertSame(
+			'',
+			WandaEditPlanner::extractExplicitTargetPage(
+				"Add a See also link to a page called 'Chicago'",
+				false
+			)
+		);
+		// Existing-page phrasing matches when blank ($requireNew=false) but not when pre-filled ($requireNew=true)
+		$this->assertSame(
+			'Boston',
+			WandaEditPlanner::extractExplicitTargetPage(
+				"Update the mayor in the page called 'Boston'",
+				false
+			)
+		);
+		$this->assertSame(
+			'',
+			WandaEditPlanner::extractExplicitTargetPage(
+				"Update the mayor in the page called 'Boston'",
+				true
+			)
+		);
+	}
+
+	public function testExtractsHistoryNewPageTargetFromPriorChatTurns(): void {
+		$history = [
+			[ 'role' => 'user', 'content' => 'Who is the current mayor of Boston?' ],
+			[
+				'role' => 'assistant',
+				'content' => 'Michelle Wu is an American lawyer serving as the Mayor of Boston. '
+					. '### Early Life and Education She graduated from Harvard Law School.',
+			],
+		];
+
+		// Blank target ($requireNew = false): both "create a page" and "create a new page" infer "Michelle Wu"
+		$this->assertSame(
+			'Michelle Wu',
+			WandaEditPlanner::extractHistoryNewPageTarget( 'Create a page about her', $history, false )
+		);
+		$this->assertSame(
+			'Michelle Wu',
+			WandaEditPlanner::extractHistoryNewPageTarget(
+				'Can you create a new page with this info',
+				$history,
+				false
+			)
+		);
+		$this->assertSame(
+			'Michelle Wu',
+			WandaEditPlanner::extractHistoryNewPageTarget( 'Write an article about her', $history, false )
+		);
+
+		// Pre-filled target ($requireNew = true): only explicit "new page/article" overrides pre-filled page
+		$this->assertSame(
+			'Michelle Wu',
+			WandaEditPlanner::extractHistoryNewPageTarget( 'Create a new page about her', $history, true )
+		);
+		$this->assertSame(
+			'',
+			WandaEditPlanner::extractHistoryNewPageTarget( 'Update this page with this info', $history, true )
+		);
+
+		// Unrelated instructions or empty history never invent targets
+		$this->assertSame(
+			'',
+			WandaEditPlanner::extractHistoryNewPageTarget( 'Add a summary section to every page', $history, false )
+		);
+		$this->assertSame(
+			'',
+			WandaEditPlanner::extractHistoryNewPageTarget( 'Create a new page about her', [], false )
+		);
+	}
 }

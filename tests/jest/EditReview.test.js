@@ -47,3 +47,24 @@ test( 'passes scope, truncation cap, and revision parameters to messages', () =>
 	wrapper.unmount();
 	mw.message = original;
 } );
+
+test( 'formats research source labels and maps status to Codex InfoChip statuses', () => {
+	const wrapper = mount( EditReview, { props: {
+		open: true,
+		plan: { scope: 'single: Test', truncated: false, maxpages: 10 },
+		research: [
+			{ source: 'web', status: 'done', sources: [ { title: 'Example', href: 'https://example.org' } ], error: '' },
+			{ source: 'RAG:Docs', status: 'failed', sources: [], error: 'Unavailable' },
+			{ source: 'wikidata', status: 'running', sources: [], error: '' }
+		],
+		pages: [ { title: 'Test', selected: true, status: 'ready', proposalid: 'p1', sources: [] } ]
+	} } );
+	expect( wrapper.text() ).toContain( 'wanda-edit-source-web' );
+	expect( wrapper.text() ).toContain( 'Docs' );
+	expect( wrapper.text() ).toContain( 'Wikidata' );
+	expect( wrapper.vm.researchChipStatus( 'done' ) ).toBe( 'success' );
+	expect( wrapper.vm.researchChipStatus( 'failed' ) ).toBe( 'error' );
+	expect( wrapper.vm.researchChipStatus( 'running' ) ).toBe( 'notice' );
+	expect( wrapper.vm.researchChipStatus( 'pending' ) ).toBe( 'notice' );
+	wrapper.unmount();
+} );

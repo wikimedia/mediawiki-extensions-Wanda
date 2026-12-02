@@ -263,7 +263,8 @@ const BASE_SOURCE_OPTIONS = [
   { value: 'wiki', label: 'Wiki' },
   { value: 'publicknowledge', label: 'LLM Knowledge' },
   { value: 'cargo', label: 'Cargo' },
-  { value: 'smw', label: 'Semantic MediaWiki' }
+  { value: 'smw', label: 'Semantic MediaWiki' },
+  { value: 'web', label: 'Web' }
 ];
 
 const WIKIBASE_SOURCE_NAMES = mw.config.get( 'WandaWikibaseSourceNames' );
@@ -572,7 +573,7 @@ module.exports = exports = {
     return html;
   },
     sourceLabel( value ) {
-      const labels = { wiki: 'Wiki', publicknowledge: 'LLM Knowledge', cargo: 'Cargo', smw: 'Semantic MediaWiki' };
+      const labels = { wiki: 'Wiki', publicknowledge: 'LLM Knowledge', cargo: 'Cargo', smw: 'Semantic MediaWiki', web: 'Web' };
       if ( value && value.startsWith( 'RAG:' ) ) {
         return value.slice( 4 );
       }
@@ -610,6 +611,25 @@ module.exports = exports = {
       if ( s.source === 'externalwiki' ) {
         const pageWord = s.pages === 1 ? 'page' : 'pages';
         return s.wiki + ' (' + s.pages + ' ' + pageWord + ', ' + s.strategy + ')';
+      }
+      if ( s.source === 'web' ) {
+        const engines = {
+          'gemini-google-search': 'Google Search',
+          'openai-web-search': 'OpenAI Web Search',
+          'anthropic-web-search': 'Anthropic Web Search',
+          'custom-endpoint': 'Custom Search',
+          'duckduckgo-html': 'DuckDuckGo',
+          'duckduckgo-instant-answer': 'DuckDuckGo',
+          'wikipedia-fallback': 'Wikipedia'
+        };
+        const engine = engines[ s.strategy ] || 'Web Search';
+        const resWord = s.results === 1 ? 'result' : 'results';
+        let desc = 'Queried ' + engine;
+        if ( s.query ) {
+          desc += ' for "' + s.query + '"';
+        }
+        desc += ' (' + s.results + ' ' + resWord + ')';
+        return desc;
       }
       const tables = s.tables || s.table || 'unknown';
       if ( s.type === 'error' ) {
@@ -844,15 +864,19 @@ module.exports = exports = {
           const label = data.sources.length === 1 ? 'Source' : 'Sources';
           const sourceLinks = data.sources.map( ( s ) => {
             const title = s.title || s;
-            const href = s.href ? s.href : mw.util.getUrl( title );
+            const rawHref = ( typeof s.href === 'string' && /^(https?:\/\/|\/[^/\\])/i.test( s.href ) && !/[\s"<>\\]/.test( s.href ) )
+              ? s.href : mw.util.getUrl( title );
+            const href = this.escapeHtml( rawHref );
             const safeTitle = this.escapeHtml( title );
             let link;
             if ( s.type === 'cargo' && s.cargoTable && s.tableHref ) {
+              const rawTableHref = ( typeof s.tableHref === 'string' && /^(https?:\/\/|\/[^/\\])/i.test( s.tableHref ) && !/[\s"<>\\]/.test( s.tableHref ) )
+                ? s.tableHref : mw.util.getUrl( s.cargoTable );
               const safeTable = this.escapeHtml( s.cargoTable );
-              link = '<a target="_blank" href="' + href + '">' + safeTitle + '</a>' +
-                ' (<a target="_blank" href="' + s.tableHref + '">' + safeTable + '</a>)';
+              link = '<a target="_blank" rel="noopener noreferrer" href="' + href + '">' + safeTitle + '</a>' +
+                ' (<a target="_blank" rel="noopener noreferrer" href="' + this.escapeHtml( rawTableHref ) + '">' + safeTable + '</a>)';
             } else {
-              link = '<a target="_blank" href="' + href + '">' + safeTitle + '</a>';
+              link = '<a target="_blank" rel="noopener noreferrer" href="' + href + '">' + safeTitle + '</a>';
             }
             if ( this.showConfidenceScore && s.score !== undefined ) {
               link += ' <small>(' + s.score + ')</small>';
@@ -878,16 +902,22 @@ module.exports = exports = {
           } );
           response += '</ul>';
         }
+        const rawWebSteps = ( data && data.webSteps ) || [];
+        const activeWebSteps = rawWebSteps.filter( ( s ) => s.results > 0 );
+        const webStepsToShow = activeWebSteps.length > 0
+          ? activeWebSteps
+          : ( rawWebSteps.length > 0 ? [ rawWebSteps[ rawWebSteps.length - 1 ] ] : [] );
         const allSteps = [
           ...( ( data && data.cargoSteps ) || [] ).map( ( s ) => Object.assign( {}, s, { source: 'cargo' } ) ),
           ...( ( data && data.smwSteps ) || [] ).map( ( s ) => Object.assign( {}, s, { source: 'smw' } ) ),
           ...( ( data && data.wikibaseSteps ) || [] ).map( ( s ) => Object.assign( {}, s, { source: 'wikibase', wbKey: s.sourceKey || '' } ) ),
-          ...( ( data && data.externalWikiSteps ) || [] ).map( ( s ) => Object.assign( {}, s, { source: 'externalwiki' } ) ) 
+          ...( ( data && data.externalWikiSteps ) || [] ).map( ( s ) => Object.assign( {}, s, { source: 'externalwiki' } ) ),
+          ...webStepsToShow.map( ( s ) => Object.assign( {}, s, { source: 'web' } ) )
         ];
         this.addMessage( 'bot', response, allSteps.length > 0 ? allSteps : null );
 
-        // Update conversation history
-        if ( this.conversationMemoryEnabled ) {
+        // Update conversation history (skip failed API error responses)
+        if ( this.conversationMemoryEnabled && !( data && data.error ) ) {
           let historyContent = userText;
           if ( imagesToSend.length > 0 ) {
             historyContent += '\n[Attached images: ' + imagesToSend.map( img => img.title ).join( ', ' ) + ']';

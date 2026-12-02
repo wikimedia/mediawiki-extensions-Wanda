@@ -350,6 +350,21 @@ The following configuration variables exist for image analysis:
 - `$wgWandaMaxImageSize` - the maxiumum size for an image that can be analyzed, in bytes (default is 5242880)
 - `$wgWandaMaxImageCount` - the maximum number of images that can be analyzed at one time (default is 10)
 
+## Web Search
+
+Wanda includes a **Web** source available in both chat and editing workflows. It uses provider-native web search grounding when available (Gemini Google Search, OpenAI Responses `web_search_preview`, Anthropic `web_search_20250305`) and automatically falls back to a provider-agnostic chain (optional custom/SearXNG JSON endpoint, DuckDuckGo HTML search, DuckDuckGo Instant Answer API, and the Wikipedia Action API) so non-Gemini providers such as Ollama and Azure work out of the box.
+
+Optional configuration variables:
+- `$wgWandaWebSearchEndpoint` - optional custom or SearXNG JSON search endpoint URL (default: `''`)
+- `$wgWandaWebSearchMaxResults` - maximum number of web results to include (1–10, default: `5`)
+- `$wgWandaWebSearchTimeout` - HTTP timeout in seconds for web search requests (3–30, default: `15`)
+
+To disable web search:
+
+```php
+$wgWandaDisabledSources[] = 'web';
+```
+
 ## Editing (experimental)
 
 Wanda can edit wiki pages on request. This is delivered incrementally; the current phase

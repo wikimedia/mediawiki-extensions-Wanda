@@ -221,4 +221,80 @@ WIKITEXT;
 		$this->assertStringContainsString( "| 2020 || 675,647\n|}", $updated );
 		$this->assertStringContainsString( "| Oleana || Mediterranean\n|-\n| Sarma || Meze\n|}", $updated );
 	}
+
+	public function testSanitizesBracketedTitlesAndHandlesCitationArrays(): void {
+		$ref = WandaStructuredEditor::formatCitation( [
+			[
+				'url' => 'https://example.com/1',
+				'title' => "Official Report [2026]\nEdition",
+			],
+			[
+				'url' => 'https://example.com/2',
+				'title' => 'Secondary Source',
+			],
+		] );
+
+		$this->assertSame(
+			'<ref>[https://example.com/1 Official Report (2026) Edition]</ref>'
+			. '<ref>[https://example.com/2 Secondary Source]</ref>',
+			$ref
+		);
+	}
+
+	public function testNormalizeGeneratedWikitextFixesBareRefLinksAndPreamble(): void {
+		$raw = "Here is a table of the top 5 Indian restaurants in India:\n\n"
+			. "{| class=\"wikitable\"\n"
+			. "|-\n"
+			. "! Restaurant !! Dish\n"
+			. "|-\n"
+			. "| Indian Accent || Moradabadi Dal <ref>https://seniorstoday.in/food Indian Accent</ref>\n"
+			. "|}\n";
+
+		$withCite = WandaStructuredEditor::normalizeGeneratedWikitext( $raw, true, true );
+		$this->assertStringNotContainsString( 'Here is a table', $withCite );
+		$this->assertStringContainsString(
+			'<ref>[https://seniorstoday.in/food Indian Accent]</ref>',
+			$withCite
+		);
+		$this->assertStringContainsString( "== References ==\n<references />", $withCite );
+
+		$withoutCite = WandaStructuredEditor::normalizeGeneratedWikitext( $raw, true, false );
+		$this->assertStringNotContainsString( '<ref>', $withoutCite );
+		$this->assertStringContainsString(
+			'([https://seniorstoday.in/food Indian Accent])',
+			$withoutCite
+		);
+
+		// Existing untouched <ref> tags and existing == References == are preserved on existing pages
+		$origExisting = "Intro.<ref>https://old.example.org/a Old source</ref>\n\n== References ==\n<references />";
+		$editedExisting = "Intro.<ref>https://old.example.org/a Old source</ref>\n"
+			. "Added.<ref>https://new.example.org/b New source</ref>\n\n== References ==\n<references />";
+		$normExisting = WandaStructuredEditor::normalizeGeneratedWikitext(
+			$editedExisting,
+			false,
+			true,
+			$origExisting
+		);
+		$this->assertStringContainsString( '<ref>https://old.example.org/a Old source</ref>', $normExisting );
+		$this->assertStringContainsString( '<ref>[https://new.example.org/b New source]</ref>', $normExisting );
+
+		// Multi-URL <ref> is not mangled into a single link label
+		$multiUrl = WandaStructuredEditor::normalizeGeneratedWikitext(
+			'<ref>https://a.example.org and https://b.example.org</ref>',
+			false,
+			true
+		);
+		$this->assertStringContainsString( '<ref>https://a.example.org and https://b.example.org</ref>', $multiUrl );
+
+		// Trailing [[Category:...]] links stay after the auto-inserted == References == section
+		$withCategories = WandaStructuredEditor::normalizeGeneratedWikitext(
+			"Body.<ref>[https://example.org Source]</ref>\n\n[[Category:Cities]]",
+			false,
+			true
+		);
+		$this->assertSame(
+			"Body.<ref>[https://example.org Source]</ref>\n\n== References ==\n<references />\n\n[[Category:Cities]]",
+			$withCategories
+		);
+	}
 }

@@ -32,7 +32,8 @@ class APIEdit extends ApiBase {
 						return $source !== '';
 					}
 				) ) );
-				$data = $service->plan( $params['message'], $params['title'], $sources );
+				$history = $this->parseConversationHistory( $params['conversationhistory'] );
+				$data = $service->plan( $params['message'], $params['title'], $sources, $history );
 			} elseif ( $params['stage'] === 'context' ) {
 				$data = $service->retrieveContext( $params['batchid'], $params['source'] );
 			} elseif ( $params['batchid'] !== '' ) {
@@ -76,11 +77,47 @@ class APIEdit extends ApiBase {
 			$this->config( 'WandaLLMApiEndpoint', $endpoint ), (int)$this->config( 'WandaLLMTimeout', 30 ),
 			$this->config( 'HTTPProxy', '' )
 		);
-		return new WandaEditHandler( $llm, max( 4096, (int)$this->config( 'WandaLLMMaxTokens', 4096 ) ) );
+		return new WandaEditHandler( $llm, max( 8192, (int)$this->config( 'WandaLLMMaxTokens', 8192 ) ) );
 	}
 
 	private function config( string $key, $default ) {
 		return $this->getConfig()->has( $key ) ? ( $this->getConfig()->get( $key ) ?? $default ) : $default;
+	}
+
+	/**
+	 * Safely decode bounded recent conversation turns for edit query disambiguation.
+	 *
+	 * @param string $raw
+	 * @return array<int,array{role:string,content:string}>
+	 */
+	private function parseConversationHistory( string $raw ): array {
+		if (
+			(int)$this->config( 'WandaConversationMaxChars', 6000 ) <= 0
+			|| $raw === ''
+			|| strlen( $raw ) > 65536
+		) {
+			return [];
+		}
+		$decoded = json_decode( $raw, true );
+		if ( !is_array( $decoded ) ) {
+			return [];
+		}
+		$clean = [];
+		foreach ( array_slice( $decoded, -6 ) as $turn ) {
+			if ( !is_array( $turn ) ) {
+				continue;
+			}
+			$role = strtolower( trim( (string)( $turn['role'] ?? '' ) ) );
+			$content = trim( strip_tags( (string)( $turn['content'] ?? '' ) ) );
+			if ( ( $role !== 'user' && $role !== 'assistant' && $role !== 'bot' ) || $content === '' ) {
+				continue;
+			}
+			$clean[] = [
+				'role' => $role,
+				'content' => mb_substr( $content, 0, 1000, 'UTF-8' ),
+			];
+		}
+		return $clean;
 	}
 
 	/** Explicit allowlist: backend exception text and credentials never escape. */
@@ -116,7 +153,10 @@ class APIEdit extends ApiBase {
 	/** @inheritDoc */
 	public function getAllowedParams() {
 		$params = [];
-		foreach ( [ 'message', 'title', 'batchid', 'proposalid', 'source', 'summary' ] as $name ) {
+		$stringParams = [
+			'message', 'title', 'batchid', 'proposalid', 'source', 'summary', 'conversationhistory',
+		];
+		foreach ( $stringParams as $name ) {
 			$params[$name] = [ ParamValidator::PARAM_TYPE => 'string', ParamValidator::PARAM_DEFAULT => '' ];
 		}
 		$params['stage'] = [
