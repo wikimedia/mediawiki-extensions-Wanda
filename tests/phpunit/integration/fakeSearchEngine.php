@@ -1,0 +1,19 @@
+<?php
+
+// Router for PHP's built-in server. The index name in the URL selects the behaviour.
+$method = $_SERVER['REQUEST_METHOD'];
+$path = explode( '/', trim( $_SERVER['REQUEST_URI'], '/' ) );
+$index = $path[0];
+
+if ( $method === 'HEAD' ) {
+	$statuses = [ 'existing' => 200, 'forbidden' => 403 ];
+	http_response_code( $statuses[$index] ?? 404 );
+} elseif ( $method === 'PUT' ) {
+	$statuses = [ 'missing' => 200, 'raced' => 400, 'rejected' => 400 ];
+	http_response_code( $statuses[$index] ?? 500 );
+	if ( $index === 'raced' ) {
+		echo '{"error":{"type":"resource_already_exists_exception"}}';
+	}
+} else {
+	http_response_code( 404 );
+}

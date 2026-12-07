@@ -50,6 +50,8 @@ $wgWandaLLMApiEndpoint = 'http://localhost:11434/api/'; // API endpoint URL for 
 // Search engine (Elasticsearch or OpenSearch) configuration
 $wgWandaSearchEngineUrl = 'http://localhost:9200';
 
+// $wgWandaSearchEngineIndex = 'my_wiki_content'; // Optional index name, see "Indexing Content"
+
 // Embedding model configuration (for semantic search)
 $wgWandaLLMEmbeddingModel = 'text-embedding-004'; // Model for generating embeddings
 
@@ -179,6 +181,18 @@ php extensions/Wanda/maintenance/ReindexAllPages.php --inline
 ```
 
 Redirects are not indexed.
+
+#### Index Name
+
+By default, Wanda uses the newest index whose name starts with `mediawiki_content_`, creating one if none exists. To choose the name yourself, add this to `LocalSettings.php`:
+
+```php
+$wgWandaSearchEngineIndex = 'my_wiki_content';
+```
+
+The index is created on first use if it does not exist. The name must be a valid index name, which among other rules means lowercase and without spaces. Wikis that share a search engine should each use a different name.
+
+After setting or changing the name, run `ReindexAllPages.php`. Documents in the previous index are not moved.
 
 ### Custom Prompt Configuration
 

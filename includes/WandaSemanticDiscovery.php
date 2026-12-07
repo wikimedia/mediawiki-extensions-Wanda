@@ -2,6 +2,7 @@
 
 namespace MediaWiki\Extension\Wanda;
 
+use MediaWiki\Config\Config;
 use MediaWiki\Context\IContextSource;
 use MediaWiki\Context\RequestContext;
 use MediaWiki\MediaWikiServices;
@@ -43,6 +44,17 @@ class WandaSemanticDiscovery {
 
 	public function __construct( ?IContextSource $context = null ) {
 		$this->context = $context ?? RequestContext::getMain();
+	}
+
+	/**
+	 * @param Config $config
+	 * @return string|null The index name set by the wiki admin, if any
+	 */
+	public static function getConfiguredIndex( Config $config ): ?string {
+		$name = $config->has( 'WandaSearchEngineIndex' )
+			? trim( (string)$config->get( 'WandaSearchEngineIndex' ) )
+			: '';
+		return $name !== '' ? $name : null;
 	}
 
 	/**
@@ -480,13 +492,17 @@ class WandaSemanticDiscovery {
 	}
 
 	/**
-	 * Resolve the latest content index.
+	 * Resolve the configured content index, or the latest auto-generated one.
 	 *
 	 * @param string|null $searchHost
 	 * @return string
 	 * @throws RuntimeException
 	 */
 	public function detectIndex( ?string $searchHost = null ): string {
+		$configured = self::getConfiguredIndex( $this->context->getConfig() );
+		if ( $configured !== null ) {
+			return $configured;
+		}
 		if ( $searchHost === null || $searchHost === '' ) {
 			$searchHost = $this->resolveSearchHost();
 		}

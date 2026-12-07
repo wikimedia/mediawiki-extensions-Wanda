@@ -321,6 +321,7 @@
 		"WandaLLMModel": null,
 		"WandaLLMEmbeddingModel": null,
 		"WandaSearchEngineUrl": null,
+		"WandaSearchEngineIndex": null,
 		"WandaVectorSearchMinScore": 1.7,
 		"WandaLLMMaxTokens": 1000,
 		"WandaLLMTemperature": "0.7",

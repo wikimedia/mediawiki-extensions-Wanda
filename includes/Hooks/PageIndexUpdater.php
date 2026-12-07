@@ -7,6 +7,7 @@ use Content;
 use ExtensionRegistry;
 use MediaWiki\Extension\Wanda\EmbeddingGenerator;
 use MediaWiki\Extension\Wanda\WandaIndexPageJob;
+use MediaWiki\Extension\Wanda\WandaSemanticDiscovery;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Revision\SlotRecord;
 use MediaWiki\Title\Title;
@@ -59,6 +60,13 @@ class PageIndexUpdater {
 	 * Detects or creates a search engine index dynamically.
 	 */
 	private static function detectOrCreateSearchEngineIndex() {
+		$configured = WandaSemanticDiscovery::getConfiguredIndex(
+			MediaWikiServices::getInstance()->getMainConfig()
+		);
+		if ( $configured !== null ) {
+			return self::ensureSearchEngineIndex( $configured );
+		}
+
 		$ch = curl_init( self::$searchHost . "/_cat/indices?v&format=json" );
 		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
 		$response = curl_exec( $ch );
@@ -66,7 +74,7 @@ class PageIndexUpdater {
 		$indices = json_decode( $response, true );
 		if ( !$indices || !is_array( $indices ) ) {
 			wfDebugLog( 'Wanda', "Failed to retrieve search engine indices." );
-			return self::createSearchEngineIndex();
+			return self::createSearchEngineIndex( "mediawiki_content_" . time() );
 		}
 
 		// Filter indices related to Wanda content
@@ -83,7 +91,7 @@ class PageIndexUpdater {
 
 		if ( !$selectedIndex ) {
 			wfDebugLog( 'Wanda', "No valid search engine index found. Creating a new one." );
-			return self::createSearchEngineIndex();
+			return self::createSearchEngineIndex( "mediawiki_content_" . time() );
 		}
 
 		self::verifyIndexMapping( $selectedIndex );
@@ -91,11 +99,30 @@ class PageIndexUpdater {
 	}
 
 	/**
-	 * Creates a new search engine index if none exists.
+	 * Returns the named index, creating it first if it does not exist.
 	 */
-	private static function createSearchEngineIndex() {
-		$newIndex = "mediawiki_content_" . time();
+	private static function ensureSearchEngineIndex( string $indexName ): ?string {
+		$ch = curl_init( self::$searchHost . "/" . rawurlencode( $indexName ) );
+		curl_setopt( $ch, CURLOPT_NOBODY, true );
+		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
+		curl_exec( $ch );
+		$code = curl_getinfo( $ch, CURLINFO_HTTP_CODE );
 
+		if ( $code === 200 ) {
+			return $indexName;
+		}
+		if ( $code === 404 ) {
+			return self::createSearchEngineIndex( $indexName );
+		}
+
+		wfDebugLog( 'Wanda', "Could not check search engine index $indexName: HTTP $code" );
+		return null;
+	}
+
+	/**
+	 * Creates a search engine index with the Wanda mapping.
+	 */
+	private static function createSearchEngineIndex( string $newIndex ): ?string {
 		wfDebugLog( 'Wanda', "Creating index with provider: " . self::$llmProvider );
 
 		$dimensions = EmbeddingGenerator::getDimensions( self::$llmProvider );
@@ -124,13 +151,21 @@ class PageIndexUpdater {
 			]
 		];
 
-		$ch = curl_init( self::$searchHost . "/$newIndex" );
+		$ch = curl_init( self::$searchHost . "/" . rawurlencode( $newIndex ) );
 		curl_setopt( $ch, CURLOPT_CUSTOMREQUEST, "PUT" );
 		curl_setopt( $ch, CURLOPT_POSTFIELDS, json_encode( $mapping ) );
 		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
 		curl_setopt( $ch, CURLOPT_HTTPHEADER, [ "Content-Type: application/json" ] );
 
 		$response = curl_exec( $ch );
+
+		// Another job may have created the index in the meantime.
+		if ( !self::requestSucceeded( $ch ) &&
+			strpos( (string)$response, 'resource_already_exists_exception' ) === false
+		) {
+			wfDebugLog( 'Wanda', "Failed to create search engine index $newIndex. Response: $response" );
+			return null;
+		}
 
 		wfDebugLog(
 			'Wanda',
@@ -234,7 +269,7 @@ class PageIndexUpdater {
 			);
 		}
 
-		$ch = curl_init( self::$searchHost . "/" . self::$indexName . "/_doc/" .
+		$ch = curl_init( self::$searchHost . "/" . rawurlencode( self::$indexName ) . "/_doc/" .
 			urlencode( $title->getPrefixedText() ) );
 		curl_setopt( $ch, CURLOPT_CUSTOMREQUEST, "POST" );
 		curl_setopt( $ch, CURLOPT_POSTFIELDS, json_encode( $document ) );
@@ -280,7 +315,7 @@ class PageIndexUpdater {
 	}
 
 	private static function deleteDocument( Title $title ): bool {
-		$ch = curl_init( self::$searchHost . "/" . self::$indexName . "/_doc/" .
+		$ch = curl_init( self::$searchHost . "/" . rawurlencode( self::$indexName ) . "/_doc/" .
 			urlencode( $title->getPrefixedText() ) );
 		curl_setopt( $ch, CURLOPT_CUSTOMREQUEST, "DELETE" );
 		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
@@ -308,7 +343,7 @@ class PageIndexUpdater {
 	 * @return string|null The stored content_hash, or null when unavailable.
 	 */
 	private static function fetchIndexedHash( $docId ) {
-		$url = self::$searchHost . "/" . self::$indexName . "/_doc/" . urlencode( $docId )
+		$url = self::$searchHost . "/" . rawurlencode( self::$indexName ) . "/_doc/" . urlencode( $docId )
 			. "?_source_includes=content_hash";
 		$ch = curl_init( $url );
 		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );

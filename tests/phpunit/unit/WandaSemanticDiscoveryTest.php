@@ -2,8 +2,11 @@
 
 namespace MediaWiki\Extension\Wanda\Tests\Unit;
 
+use MediaWiki\Config\HashConfig;
+use MediaWiki\Context\IContextSource;
 use MediaWiki\Extension\Wanda\WandaSemanticDiscovery;
 use MediaWikiUnitTestCase;
+use RuntimeException;
 
 /**
  * @covers \MediaWiki\Extension\Wanda\WandaSemanticDiscovery
@@ -109,5 +112,41 @@ class WandaSemanticDiscoveryTest extends MediaWikiUnitTestCase {
 			'',
 			WandaSemanticDiscovery::stripQueryStopwords( 'Who is in this wiki?' )
 		);
+	}
+
+	public function testDetectIndexReturnsConfiguredName() {
+		$context = $this->createMock( IContextSource::class );
+		$context->method( 'getConfig' )->willReturn(
+			new HashConfig( [ 'WandaSearchEngineIndex' => 'my_wiki_content' ] )
+		);
+
+		$this->assertSame( 'my_wiki_content',
+			( new WandaSemanticDiscovery( $context ) )->detectIndex( 'http://localhost:9200' ) );
+	}
+
+	public function testBlankIndexNameCountsAsUnset() {
+		$this->assertNull( WandaSemanticDiscovery::getConfiguredIndex(
+			new HashConfig( [ 'WandaSearchEngineIndex' => '  ' ] )
+		) );
+		$this->assertNull( WandaSemanticDiscovery::getConfiguredIndex( new HashConfig( [] ) ) );
+		$this->assertNull( WandaSemanticDiscovery::getConfiguredIndex(
+			new HashConfig( [ 'WandaSearchEngineIndex' => null ] )
+		) );
+	}
+
+	public function testConfiguredIndexNameIsTrimmed() {
+		$this->assertSame( 'my_wiki_content', WandaSemanticDiscovery::getConfiguredIndex(
+			new HashConfig( [ 'WandaSearchEngineIndex' => ' my_wiki_content ' ] )
+		) );
+	}
+
+	public function testDetectIndexFallsThroughWhenNoNameIsConfigured() {
+		$context = $this->createMock( IContextSource::class );
+		$context->method( 'getConfig' )->willReturn(
+			new HashConfig( [ 'WandaSearchEngineIndex' => null, 'WandaSearchEngineUrl' => '' ] )
+		);
+
+		$this->expectException( RuntimeException::class );
+		( new WandaSemanticDiscovery( $context ) )->detectIndex();
 	}
 }
