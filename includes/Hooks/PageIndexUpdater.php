@@ -57,6 +57,16 @@ class PageIndexUpdater {
 	}
 
 	/**
+	 * @param string $url
+	 * @return \CurlHandle|resource
+	 */
+	private static function initRequest( string $url ) {
+		$ch = curl_init( $url );
+		WandaSemanticDiscovery::applySearchEngineAuth( $ch, MediaWikiServices::getInstance()->getMainConfig() );
+		return $ch;
+	}
+
+	/**
 	 * Detects or creates a search engine index dynamically.
 	 */
 	private static function detectOrCreateSearchEngineIndex() {
@@ -67,14 +77,15 @@ class PageIndexUpdater {
 			return self::ensureSearchEngineIndex( $configured );
 		}
 
-		$ch = curl_init( self::$searchHost . "/_cat/indices?v&format=json" );
+		$ch = self::initRequest( self::$searchHost . "/_cat/indices?v&format=json" );
 		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
 		$response = curl_exec( $ch );
 
-		$indices = json_decode( $response, true );
-		if ( !$indices || !is_array( $indices ) ) {
-			wfDebugLog( 'Wanda', "Failed to retrieve search engine indices." );
-			return self::createSearchEngineIndex( "mediawiki_content_" . time() );
+		$indices = json_decode( (string)$response, true );
+		if ( !self::requestSucceeded( $ch ) || !is_array( $indices ) ) {
+			$code = curl_getinfo( $ch, CURLINFO_HTTP_CODE );
+			wfDebugLog( 'Wanda', "Failed to retrieve search engine indices: HTTP $code" );
+			return null;
 		}
 
 		// Filter indices related to Wanda content
@@ -102,7 +113,7 @@ class PageIndexUpdater {
 	 * Returns the named index, creating it first if it does not exist.
 	 */
 	private static function ensureSearchEngineIndex( string $indexName ): ?string {
-		$ch = curl_init( self::$searchHost . "/" . rawurlencode( $indexName ) );
+		$ch = self::initRequest( self::$searchHost . "/" . rawurlencode( $indexName ) );
 		curl_setopt( $ch, CURLOPT_NOBODY, true );
 		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
 		curl_exec( $ch );
@@ -151,7 +162,7 @@ class PageIndexUpdater {
 			]
 		];
 
-		$ch = curl_init( self::$searchHost . "/" . rawurlencode( $newIndex ) );
+		$ch = self::initRequest( self::$searchHost . "/" . rawurlencode( $newIndex ) );
 		curl_setopt( $ch, CURLOPT_CUSTOMREQUEST, "PUT" );
 		curl_setopt( $ch, CURLOPT_POSTFIELDS, json_encode( $mapping ) );
 		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
@@ -178,7 +189,7 @@ class PageIndexUpdater {
 	 * Verifies and updates the index mapping if needed.
 	 */
 	private static function verifyIndexMapping( $indexName ) {
-		$ch = curl_init( self::$searchHost . "/$indexName/_mapping" );
+		$ch = self::initRequest( self::$searchHost . "/$indexName/_mapping" );
 		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
 		$response = curl_exec( $ch );
 
@@ -269,7 +280,7 @@ class PageIndexUpdater {
 			);
 		}
 
-		$ch = curl_init( self::$searchHost . "/" . rawurlencode( self::$indexName ) . "/_doc/" .
+		$ch = self::initRequest( self::$searchHost . "/" . rawurlencode( self::$indexName ) . "/_doc/" .
 			urlencode( $title->getPrefixedText() ) );
 		curl_setopt( $ch, CURLOPT_CUSTOMREQUEST, "POST" );
 		curl_setopt( $ch, CURLOPT_POSTFIELDS, json_encode( $document ) );
@@ -315,7 +326,7 @@ class PageIndexUpdater {
 	}
 
 	private static function deleteDocument( Title $title ): bool {
-		$ch = curl_init( self::$searchHost . "/" . rawurlencode( self::$indexName ) . "/_doc/" .
+		$ch = self::initRequest( self::$searchHost . "/" . rawurlencode( self::$indexName ) . "/_doc/" .
 			urlencode( $title->getPrefixedText() ) );
 		curl_setopt( $ch, CURLOPT_CUSTOMREQUEST, "DELETE" );
 		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
@@ -345,7 +356,7 @@ class PageIndexUpdater {
 	private static function fetchIndexedHash( $docId ) {
 		$url = self::$searchHost . "/" . rawurlencode( self::$indexName ) . "/_doc/" . urlencode( $docId )
 			. "?_source_includes=content_hash";
-		$ch = curl_init( $url );
+		$ch = self::initRequest( $url );
 		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
 		curl_setopt( $ch, CURLOPT_TIMEOUT, 5 );
 		$raw = curl_exec( $ch );

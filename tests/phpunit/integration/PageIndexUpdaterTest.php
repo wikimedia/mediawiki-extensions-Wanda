@@ -50,6 +50,27 @@ class PageIndexUpdaterTest extends MediaWikiIntegrationTestCase {
 	}
 
 	/**
+	 * @dataProvider provideSearchEngineLogin
+	 */
+	public function testUpdateWithSecuredSearchEngine( ?string $username, ?string $password, bool $expected ) {
+		$this->overrideConfigValues( [
+			'WandaSearchEngineUrl' => $this->startFakeSearchEngine(),
+			'WandaSearchEngineIndex' => 'secured',
+			'WandaSearchEngineUsername' => $username,
+			'WandaSearchEnginePassword' => $password,
+		] );
+		$page = $this->getNonexistingTestPage();
+
+		$this->assertSame( $expected, PageIndexUpdater::updateIndex( $page->getTitle(), $page ) );
+	}
+
+	public static function provideSearchEngineLogin() {
+		yield 'correct login' => [ 'wanda', 's3cret:pass', true ];
+		yield 'wrong password' => [ 'wanda', 'wrong', false ];
+		yield 'no login' => [ null, null, false ];
+	}
+
+	/**
 	 * @dataProvider provideUnreachableSearchEngine
 	 */
 	public function testUpdateFailsWhenSearchEngineIsUnreachable( ?string $indexName ) {

@@ -58,6 +58,26 @@ class WandaSemanticDiscovery {
 	}
 
 	/**
+	 * Adds the search engine login, if one is configured, to a request.
+	 *
+	 * @param \CurlHandle|resource $ch
+	 * @param Config $config
+	 */
+	public static function applySearchEngineAuth( $ch, Config $config ): void {
+		$username = $config->has( 'WandaSearchEngineUsername' )
+			? (string)$config->get( 'WandaSearchEngineUsername' )
+			: '';
+		if ( $username === '' ) {
+			return;
+		}
+		$password = $config->has( 'WandaSearchEnginePassword' )
+			? (string)$config->get( 'WandaSearchEnginePassword' )
+			: '';
+		curl_setopt( $ch, CURLOPT_HTTPAUTH, CURLAUTH_BASIC );
+		curl_setopt( $ch, CURLOPT_USERPWD, "$username:$password" );
+	}
+
+	/**
 	 * Search for candidate pages using hybrid vector and keyword retrieval.
 	 *
 	 * @param string $query Query string
@@ -534,6 +554,7 @@ class WandaSemanticDiscovery {
 	 */
 	private function get( string $url, int $timeout ): ?array {
 		$ch = curl_init( $url );
+		self::applySearchEngineAuth( $ch, $this->context->getConfig() );
 		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
 		curl_setopt( $ch, CURLOPT_TIMEOUT, $timeout );
 		$raw = curl_exec( $ch );
@@ -555,6 +576,7 @@ class WandaSemanticDiscovery {
 	 */
 	private function post( string $url, array $body, int $timeout ): array {
 		$ch = curl_init( $url );
+		self::applySearchEngineAuth( $ch, $this->context->getConfig() );
 		curl_setopt( $ch, CURLOPT_CUSTOMREQUEST, 'POST' );
 		curl_setopt( $ch, CURLOPT_POSTFIELDS, json_encode( $body ) );
 		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );

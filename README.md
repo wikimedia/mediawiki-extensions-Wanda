@@ -52,6 +52,9 @@ $wgWandaSearchEngineUrl = 'http://localhost:9200';
 
 // $wgWandaSearchEngineIndex = 'my_wiki_content'; // Optional index name, see "Indexing Content"
 
+// $wgWandaSearchEngineUsername = 'wanda'; // Optional login, see "Secured Search Engine"
+// $wgWandaSearchEnginePassword = 'your-password';
+
 // Embedding model configuration (for semantic search)
 $wgWandaLLMEmbeddingModel = 'text-embedding-004'; // Model for generating embeddings
 
@@ -193,6 +196,20 @@ $wgWandaSearchEngineIndex = 'my_wiki_content';
 The index is created on first use if it does not exist. The name must be a valid index name, which among other rules means lowercase and without spaces. Wikis that share a search engine should each use a different name.
 
 After setting or changing the name, run `ReindexAllPages.php`. Documents in the previous index are not moved.
+
+#### Secured Search Engine
+
+If your search engine requires a login, add the credentials to `LocalSettings.php`:
+
+```php
+$wgWandaSearchEngineUrl = 'https://search.example.org:9200';
+$wgWandaSearchEngineUsername = 'wanda';
+$wgWandaSearchEnginePassword = 'your-password';
+```
+
+The credentials are sent with HTTP Basic authentication, so use an `https://` URL unless the connection stays on a trusted network. The server's certificate is verified; for a self-signed or private certificate authority, add it to the trust store used by PHP's cURL (for example with the `curl.cainfo` setting in `php.ini`).
+
+The user needs permission to create, read, write and search Wanda's index, and to view its metadata. Without `$wgWandaSearchEngineIndex`, it also needs permission to list indices, so set an index name if the user is restricted to particular indices.
 
 ### Custom Prompt Configuration
 

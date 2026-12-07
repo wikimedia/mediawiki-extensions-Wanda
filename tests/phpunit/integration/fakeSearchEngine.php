@@ -5,7 +5,14 @@ $method = $_SERVER['REQUEST_METHOD'];
 $path = explode( '/', trim( $_SERVER['REQUEST_URI'], '/' ) );
 $index = $path[0];
 
-if ( $method === 'HEAD' ) {
+if ( $index === 'secured' ) {
+	$expected = 'Basic ' . base64_encode( 'wanda:s3cret:pass' );
+	if ( ( $_SERVER['HTTP_AUTHORIZATION'] ?? '' ) !== $expected ) {
+		http_response_code( 401 );
+	} else {
+		http_response_code( $method === 'HEAD' ? 200 : 404 );
+	}
+} elseif ( $method === 'HEAD' ) {
 	$statuses = [ 'existing' => 200, 'forbidden' => 403 ];
 	http_response_code( $statuses[$index] ?? 404 );
 } elseif ( $method === 'PUT' ) {
