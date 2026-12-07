@@ -521,7 +521,7 @@ class LLMClient {
 				( $error !== '' || in_array( $status, self::TRANSIENT_HTTP_CODES, true ) );
 			if ( !$transient || $attempt >= self::MAX_ATTEMPTS ) {
 				wfDebugLog( 'Wanda', 'LLMClient: ' .
-					( $error !== '' ? 'cURL error: ' . $error : 'HTTP ' . $status . ': ' . substr( $body, 0, 500 ) ) );
+					( $error !== '' ? $error : 'HTTP ' . $status . ': ' . substr( $body, 0, 500 ) ) );
 				return $error !== ''
 					? [ 'json' => [], 'status' => $status, 'error' => 'connection', 'apiMessage' => '' ]
 					: [ 'json' => [], 'error' => 'http' ] + $this->decodeResponse( $status, $body );
@@ -561,23 +561,23 @@ class LLMClient {
 	 * @return array{status:int,body:string,error:string,timedOut:bool}
 	 */
 	protected function sendRequest( string $url, string $data, array $headers ): array {
-		$ch = curl_init( $url );
-		curl_setopt( $ch, CURLOPT_CUSTOMREQUEST, 'POST' );
-		curl_setopt( $ch, CURLOPT_POSTFIELDS, $data );
-		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
-		curl_setopt( $ch, CURLOPT_TIMEOUT, $this->timeout );
-		curl_setopt( $ch, CURLOPT_HTTPHEADER, $headers );
+		$headerMap = [];
+		foreach ( $headers as $header ) {
+			[ $name, $value ] = explode( ':', $header, 2 );
+			$headerMap[$name] = trim( $value );
+		}
+		$options = [ 'body' => $data, 'headers' => $headerMap, 'timeout' => $this->timeout ];
 		if ( $this->proxy !== '' ) {
-			curl_setopt( $ch, CURLOPT_PROXY, $this->proxy );
+			$options['proxy'] = $this->proxy;
 		}
 
-		$body = curl_exec( $ch );
+		$response = WandaHttp::send( 'POST', $url, $options );
 
 		return [
-			'status' => (int)curl_getinfo( $ch, CURLINFO_HTTP_CODE ),
-			'body' => (string)$body,
-			'error' => curl_error( $ch ),
-			'timedOut' => curl_errno( $ch ) === CURLE_OPERATION_TIMEDOUT,
+			'status' => $response['code'],
+			'body' => $response['body'],
+			'error' => $response['error'],
+			'timedOut' => $response['timedOut'],
 		];
 	}
 

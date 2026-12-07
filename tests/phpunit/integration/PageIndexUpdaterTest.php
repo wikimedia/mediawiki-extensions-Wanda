@@ -3,11 +3,16 @@
 namespace MediaWiki\Extension\Wanda\Tests\Integration;
 
 use ApprovedRevs;
+use GuzzleHttp\Psr7\Response;
 use JobQueueGroup;
+use MediaWiki\Config\ServiceOptions;
 use MediaWiki\Extension\Wanda\Hooks\PageIndexUpdater;
 use MediaWiki\Extension\Wanda\WandaIndexPageJob;
+use MediaWiki\Http\HttpRequestFactory;
 use MediaWiki\Title\Title;
 use MediaWikiIntegrationTestCase;
+use Psr\Http\Message\RequestInterface;
+use Psr\Log\NullLogger;
 
 /**
  * @covers \MediaWiki\Extension\Wanda\Hooks\PageIndexUpdater
@@ -15,9 +20,22 @@ use MediaWikiIntegrationTestCase;
  * @group Database
  */
 class PageIndexUpdaterTest extends MediaWikiIntegrationTestCase {
+	use FakeHttpTrait;
 
 	/** @var resource|null */
 	private $searchEngine;
+
+	protected function setUp(): void {
+		parent::setUp();
+		// The test case blocks HTTP, but these tests talk to a local fake search engine.
+		$this->setService( 'HttpRequestFactory', new HttpRequestFactory(
+			new ServiceOptions(
+				HttpRequestFactory::CONSTRUCTOR_OPTIONS,
+				$this->getServiceContainer()->getMainConfig()
+			),
+			new NullLogger()
+		) );
+	}
 
 	protected function tearDown(): void {
 		if ( $this->searchEngine ) {
@@ -113,6 +131,57 @@ class PageIndexUpdaterTest extends MediaWikiIntegrationTestCase {
 			usleep( 50000 );
 		}
 		$this->fail( 'The fake search engine did not start' );
+	}
+
+	public function testIndexesPageIntoTheExistingIndex() {
+		$this->overrideConfigValues( [
+			'WandaSearchEngineUrl' => 'http://search.test',
+			'WandaSearchEngineIndex' => null,
+			'WandaLLMProvider' => 'ollama',
+			'WandaLLMApiEndpoint' => 'http://llm.test/api',
+		] );
+		$page = $this->getExistingTestPage();
+		$history = $this->fakeHttp( static function ( RequestInterface $request ) {
+			if ( $request->getUri()->getHost() === 'llm.test' ) {
+				return self::jsonResponse( [ 'embeddings' => [ [ 0.1 ] ] ] );
+			}
+			if ( $request->getUri()->getPath() === '/_cat/indices' ) {
+				return self::jsonResponse( [ [ 'index' => 'mediawiki_content_1' ] ] );
+			}
+			return $request->getMethod() === 'GET' ? new Response( 404 ) : new Response( 201 );
+		} );
+
+		$this->assertTrue( PageIndexUpdater::updateIndex( $page->getTitle(), $page ) );
+
+		$stored = $history[count( $history ) - 1]['request'];
+		$this->assertSame( 'POST', $stored->getMethod() );
+		$this->assertStringStartsWith( '/mediawiki_content_1/_doc/', $stored->getUri()->getPath() );
+		$document = json_decode( (string)$stored->getBody(), true );
+		$this->assertSame( $page->getTitle()->getPrefixedText(), $document['title'] );
+		$this->assertSame( [ [ 'vector' => [ 0.1 ], 'chunk_index' => 0 ] ], $document['content_vectors'] );
+	}
+
+	/**
+	 * @dataProvider provideDeleteStatuses
+	 */
+	public function testRemovesMissingPageFromIndex( int $status, bool $expected ) {
+		$this->overrideConfigValues( [
+			'WandaSearchEngineUrl' => 'http://search.test',
+			'WandaSearchEngineIndex' => 'wiki',
+		] );
+		$page = $this->getNonexistingTestPage();
+		$history = $this->fakeHttp(
+			static fn ( RequestInterface $r ) => new Response( $r->getMethod() === 'DELETE' ? $status : 200 )
+		);
+
+		$this->assertSame( $expected, PageIndexUpdater::updateIndex( $page->getTitle(), $page ) );
+		$this->assertSame( 'DELETE', $history[count( $history ) - 1]['request']->getMethod() );
+	}
+
+	public static function provideDeleteStatuses() {
+		yield 'deleted' => [ 200, true ];
+		yield 'was not indexed' => [ 404, true ];
+		yield 'server error' => [ 500, false ];
 	}
 
 	public function testIndexesLatestContentByDefault() {

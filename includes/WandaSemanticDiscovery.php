@@ -58,46 +58,6 @@ class WandaSemanticDiscovery {
 	}
 
 	/**
-	 * The cURL options for the search engine login and certificate authority, if configured.
-	 *
-	 * @param Config $config
-	 * @return array
-	 */
-	public static function getSearchEngineCurlOptions( Config $config ): array {
-		$options = [];
-		$username = $config->has( 'WandaSearchEngineUsername' )
-			? (string)$config->get( 'WandaSearchEngineUsername' )
-			: '';
-		if ( $username !== '' ) {
-			$password = $config->has( 'WandaSearchEnginePassword' )
-				? (string)$config->get( 'WandaSearchEnginePassword' )
-				: '';
-			$options[CURLOPT_HTTPAUTH] = CURLAUTH_BASIC;
-			$options[CURLOPT_USERPWD] = "$username:$password";
-		}
-		$caFile = $config->has( 'WandaSearchEngineCAFile' )
-			? trim( (string)$config->get( 'WandaSearchEngineCAFile' ) )
-			: '';
-		if ( $caFile !== '' ) {
-			$options[CURLOPT_CAINFO] = $caFile;
-		}
-		return $options;
-	}
-
-	/**
-	 * Adds the search engine login and certificate authority, if configured, to a request.
-	 *
-	 * @param \CurlHandle|resource $ch
-	 * @param Config $config
-	 */
-	public static function applySearchEngineAuth( $ch, Config $config ): void {
-		$options = self::getSearchEngineCurlOptions( $config );
-		if ( $options ) {
-			curl_setopt_array( $ch, $options );
-		}
-	}
-
-	/**
 	 * The mapping of the vector field of the content index.
 	 *
 	 * @param int $dimensions
@@ -593,17 +553,11 @@ class WandaSemanticDiscovery {
 	 * @return array|null
 	 */
 	private function get( string $url, int $timeout ): ?array {
-		$ch = curl_init( $url );
-		self::applySearchEngineAuth( $ch, $this->context->getConfig() );
-		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
-		curl_setopt( $ch, CURLOPT_TIMEOUT, $timeout );
-		$raw = curl_exec( $ch );
-		$code = curl_getinfo( $ch, CURLINFO_HTTP_CODE );
-		$failed = curl_errno( $ch );
-		if ( $failed || $code !== 200 || !is_string( $raw ) ) {
+		$response = WandaSearchEngineRequest::send( $this->context->getConfig(), 'GET', $url, null, $timeout );
+		if ( $response['code'] !== 200 ) {
 			return null;
 		}
-		$data = json_decode( $raw, true );
+		$data = json_decode( $response['body'], true );
 		return is_array( $data ) ? $data : null;
 	}
 
@@ -615,20 +569,11 @@ class WandaSemanticDiscovery {
 	 * @throws RuntimeException
 	 */
 	private function post( string $url, array $body, int $timeout ): array {
-		$ch = curl_init( $url );
-		self::applySearchEngineAuth( $ch, $this->context->getConfig() );
-		curl_setopt( $ch, CURLOPT_CUSTOMREQUEST, 'POST' );
-		curl_setopt( $ch, CURLOPT_POSTFIELDS, json_encode( $body ) );
-		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
-		curl_setopt( $ch, CURLOPT_TIMEOUT, $timeout );
-		curl_setopt( $ch, CURLOPT_HTTPHEADER, [ 'Content-Type: application/json' ] );
-		$raw = curl_exec( $ch );
-		$code = curl_getinfo( $ch, CURLINFO_HTTP_CODE );
-		$failed = curl_errno( $ch );
-		if ( $failed || $code !== 200 || !is_string( $raw ) ) {
+		$response = WandaSearchEngineRequest::send( $this->context->getConfig(), 'POST', $url, $body, $timeout );
+		if ( $response['code'] !== 200 ) {
 			throw new RuntimeException( self::UNAVAILABLE );
 		}
-		$data = json_decode( $raw, true );
+		$data = json_decode( $response['body'], true );
 		return is_array( $data ) ? $data : [];
 	}
 }

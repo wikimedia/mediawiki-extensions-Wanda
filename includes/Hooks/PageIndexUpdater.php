@@ -7,6 +7,7 @@ use Content;
 use ExtensionRegistry;
 use MediaWiki\Extension\Wanda\EmbeddingGenerator;
 use MediaWiki\Extension\Wanda\WandaIndexPageJob;
+use MediaWiki\Extension\Wanda\WandaSearchEngineRequest;
 use MediaWiki\Extension\Wanda\WandaSemanticDiscovery;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Revision\SlotRecord;
@@ -56,14 +57,12 @@ class PageIndexUpdater {
 		}
 	}
 
-	/**
-	 * @param string $url
-	 * @return \CurlHandle|resource
-	 */
-	private static function initRequest( string $url ) {
-		$ch = curl_init( $url );
-		WandaSemanticDiscovery::applySearchEngineAuth( $ch, MediaWikiServices::getInstance()->getMainConfig() );
-		return $ch;
+	private static function sendRequest(
+		string $method, string $url, ?array $body = null, ?int $timeout = null
+	): array {
+		return WandaSearchEngineRequest::send(
+			MediaWikiServices::getInstance()->getMainConfig(), $method, $url, $body, $timeout
+		);
 	}
 
 	/**
@@ -77,14 +76,11 @@ class PageIndexUpdater {
 			return self::ensureSearchEngineIndex( $configured );
 		}
 
-		$ch = self::initRequest( self::$searchHost . "/_cat/indices?v&format=json" );
-		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
-		$response = curl_exec( $ch );
+		$response = self::sendRequest( 'GET', self::$searchHost . "/_cat/indices?v&format=json" );
 
-		$indices = json_decode( (string)$response, true );
-		if ( !self::requestSucceeded( $ch ) || !is_array( $indices ) ) {
-			$code = curl_getinfo( $ch, CURLINFO_HTTP_CODE );
-			wfDebugLog( 'Wanda', "Failed to retrieve search engine indices: HTTP $code" );
+		$indices = json_decode( $response['body'], true );
+		if ( !self::requestSucceeded( $response ) || !is_array( $indices ) ) {
+			wfDebugLog( 'Wanda', "Failed to retrieve search engine indices: HTTP {$response['code']}" );
 			return null;
 		}
 
@@ -105,7 +101,6 @@ class PageIndexUpdater {
 			return self::createSearchEngineIndex( "mediawiki_content_" . time() );
 		}
 
-		self::verifyIndexMapping( $selectedIndex );
 		return $selectedIndex ?: null;
 	}
 
@@ -113,11 +108,7 @@ class PageIndexUpdater {
 	 * Returns the named index, creating it first if it does not exist.
 	 */
 	private static function ensureSearchEngineIndex( string $indexName ): ?string {
-		$ch = self::initRequest( self::$searchHost . "/" . rawurlencode( $indexName ) );
-		curl_setopt( $ch, CURLOPT_NOBODY, true );
-		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
-		curl_exec( $ch );
-		$code = curl_getinfo( $ch, CURLINFO_HTTP_CODE );
+		$code = self::sendRequest( 'HEAD', self::$searchHost . "/" . rawurlencode( $indexName ) )['code'];
 
 		if ( $code === 200 ) {
 			return $indexName;
@@ -157,38 +148,22 @@ class PageIndexUpdater {
 			]
 		];
 
-		$ch = self::initRequest( self::$searchHost . "/" . rawurlencode( $newIndex ) );
-		curl_setopt( $ch, CURLOPT_CUSTOMREQUEST, "PUT" );
-		curl_setopt( $ch, CURLOPT_POSTFIELDS, json_encode( $mapping ) );
-		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
-		curl_setopt( $ch, CURLOPT_HTTPHEADER, [ "Content-Type: application/json" ] );
-
-		$response = curl_exec( $ch );
+		$response = self::sendRequest( 'PUT', self::$searchHost . "/" . rawurlencode( $newIndex ), $mapping );
 
 		// Another job may have created the index in the meantime.
-		if ( !self::requestSucceeded( $ch ) &&
-			strpos( (string)$response, 'resource_already_exists_exception' ) === false
+		if ( !self::requestSucceeded( $response ) &&
+			strpos( $response['body'], 'resource_already_exists_exception' ) === false
 		) {
-			wfDebugLog( 'Wanda', "Failed to create search engine index $newIndex. Response: $response" );
+			wfDebugLog( 'Wanda', "Failed to create search engine index $newIndex. Response: {$response['body']}" );
 			return null;
 		}
 
 		wfDebugLog(
 			'Wanda',
-			"Created new search engine index: $newIndex with embedding dimensions: $dimensions. Response: $response"
+			"Created new search engine index: $newIndex with embedding dimensions: $dimensions. " .
+				"Response: {$response['body']}"
 		);
 		return $newIndex;
-	}
-
-	/**
-	 * Verifies and updates the index mapping if needed.
-	 */
-	private static function verifyIndexMapping( $indexName ) {
-		$ch = self::initRequest( self::$searchHost . "/$indexName/_mapping" );
-		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
-		$response = curl_exec( $ch );
-
-		$mapping = json_decode( $response, true );
 	}
 
 	/**
@@ -275,18 +250,12 @@ class PageIndexUpdater {
 			);
 		}
 
-		$ch = self::initRequest( self::$searchHost . "/" . rawurlencode( self::$indexName ) . "/_doc/" .
-			urlencode( $title->getPrefixedText() ) );
-		curl_setopt( $ch, CURLOPT_CUSTOMREQUEST, "POST" );
-		curl_setopt( $ch, CURLOPT_POSTFIELDS, json_encode( $document ) );
-		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
-		curl_setopt( $ch, CURLOPT_HTTPHEADER, [ "Content-Type: application/json" ] );
+		$response = self::sendRequest( 'POST', self::$searchHost . "/" . rawurlencode( self::$indexName ) .
+			"/_doc/" . urlencode( $title->getPrefixedText() ), $document );
 
-		$response = curl_exec( $ch );
+		wfDebugLog( 'Wanda', "Indexed page: " . $title->getPrefixedText() . " Response: " . $response['body'] );
 
-		wfDebugLog( 'Wanda', "Indexed page: " . $title->getPrefixedText() . " Response: " . $response );
-
-		return $embeddingsComplete && self::requestSucceeded( $ch );
+		return $embeddingsComplete && self::requestSucceeded( $response );
 	}
 
 	/**
@@ -321,21 +290,18 @@ class PageIndexUpdater {
 	}
 
 	private static function deleteDocument( Title $title ): bool {
-		$ch = self::initRequest( self::$searchHost . "/" . rawurlencode( self::$indexName ) . "/_doc/" .
-			urlencode( $title->getPrefixedText() ) );
-		curl_setopt( $ch, CURLOPT_CUSTOMREQUEST, "DELETE" );
-		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
+		$response = self::sendRequest( 'DELETE', self::$searchHost . "/" . rawurlencode( self::$indexName ) .
+			"/_doc/" . urlencode( $title->getPrefixedText() ) );
 
-		$response = curl_exec( $ch );
+		wfDebugLog( 'Wanda', "Removed page from index: " . $title->getPrefixedText() .
+			" Response: " . $response['body'] );
 
-		wfDebugLog( 'Wanda', "Removed page from index: " . $title->getPrefixedText() . " Response: " . $response );
-
-		return self::requestSucceeded( $ch, [ 404 ] );
+		return self::requestSucceeded( $response, [ 404 ] );
 	}
 
-	private static function requestSucceeded( $ch, array $acceptedErrors = [] ): bool {
-		$code = curl_getinfo( $ch, CURLINFO_HTTP_CODE );
-		return !curl_errno( $ch ) && ( ( $code >= 200 && $code < 300 ) || in_array( $code, $acceptedErrors, true ) );
+	private static function requestSucceeded( array $response, array $acceptedErrors = [] ): bool {
+		$code = $response['code'];
+		return ( $code >= 200 && $code < 300 ) || in_array( $code, $acceptedErrors, true );
 	}
 
 	/**
@@ -351,15 +317,11 @@ class PageIndexUpdater {
 	private static function fetchIndexedHash( $docId ) {
 		$url = self::$searchHost . "/" . rawurlencode( self::$indexName ) . "/_doc/" . urlencode( $docId )
 			. "?_source_includes=content_hash";
-		$ch = self::initRequest( $url );
-		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
-		curl_setopt( $ch, CURLOPT_TIMEOUT, 5 );
-		$raw = curl_exec( $ch );
-		$code = curl_getinfo( $ch, CURLINFO_HTTP_CODE );
-		if ( curl_errno( $ch ) || $code !== 200 || !is_string( $raw ) ) {
+		$response = self::sendRequest( 'GET', $url, null, 5 );
+		if ( $response['code'] !== 200 ) {
 			return null;
 		}
-		$data = json_decode( $raw, true );
+		$data = json_decode( $response['body'], true );
 		$hash = $data['_source']['content_hash'] ?? null;
 		return is_string( $hash ) ? $hash : null;
 	}

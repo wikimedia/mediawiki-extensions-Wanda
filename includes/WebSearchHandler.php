@@ -1426,53 +1426,18 @@ class WebSearchHandler {
 				$toResolve[$u] = $u;
 			}
 		}
-		if ( !$toResolve || !function_exists( 'curl_multi_init' ) ) {
+		if ( !$toResolve ) {
 			return [];
 		}
 
-		$mh = curl_multi_init();
-		$handles = [];
-		foreach ( $toResolve as $u ) {
-			$ch = curl_init( $u );
-			$opts = [
-				CURLOPT_HEADER => true,
-				CURLOPT_NOBODY => true,
-				CURLOPT_FOLLOWLOCATION => false,
-				CURLOPT_RETURNTRANSFER => true,
-				CURLOPT_TIMEOUT => 2,
-				CURLOPT_CONNECTTIMEOUT => 2,
-				CURLOPT_USERAGENT => self::USER_AGENT,
-			];
-			if ( defined( 'CURLPROTO_HTTP' ) && defined( 'CURLPROTO_HTTPS' ) ) {
-				$opts[CURLOPT_PROTOCOLS] = CURLPROTO_HTTP | CURLPROTO_HTTPS;
-			}
-			curl_setopt_array( $ch, $opts );
-			if ( $this->proxy !== '' ) {
-				curl_setopt( $ch, CURLOPT_PROXY, $this->proxy );
-			}
-			curl_multi_add_handle( $mh, $ch );
-			$handles[$u] = $ch;
-		}
-
-		$running = null;
-		do {
-			curl_multi_exec( $mh, $running );
-			if ( $running > 0 ) {
-				curl_multi_select( $mh, 0.2 );
-			}
-		} while ( $running > 0 );
-
+		$options = $this->requestOptions( [], 2, 2 );
 		$resolved = [];
-		foreach ( $handles as $origUrl => $ch ) {
-			$rawHeaders = (string)curl_multi_getcontent( $ch );
-			$loc = self::extractLocationHeader( $rawHeaders, $origUrl );
+		foreach ( WandaHttp::headMultiple( $toResolve, $options ) as $origUrl => $response ) {
+			$loc = self::extractLocationHeader( 'Location: ' . $response['location'], $origUrl );
 			if ( $loc !== null && $this->isSafeOutboundUrl( $loc ) ) {
 				$resolved[$origUrl] = $loc;
 			}
-			curl_multi_remove_handle( $mh, $ch );
 		}
-		unset( $handles );
-		curl_multi_close( $mh );
 
 		return $resolved;
 	}
@@ -1573,51 +1538,18 @@ class WebSearchHandler {
 			if ( ( $enforcePublicDns || $hop > 0 ) && !$this->isSafeOutboundUrl( $currentUrl ) ) {
 				return null;
 			}
-			$ch = curl_init( $currentUrl );
-			if ( $ch === false ) {
-				return null;
-			}
-			$body = '';
-			$redirectLocation = null;
-			$opts = [
-				CURLOPT_RETURNTRANSFER => false,
-				CURLOPT_FOLLOWLOCATION => false,
-				CURLOPT_TIMEOUT => $this->timeout,
-				CURLOPT_CONNECTTIMEOUT => min( 5, $this->timeout ),
-				CURLOPT_USERAGENT => self::USER_AGENT,
-				CURLOPT_HTTPHEADER => $headers,
-				CURLOPT_HEADERFUNCTION => static function ( $ch, string $headerLine ) use ( &$redirectLocation ): int {
-					if ( stripos( $headerLine, 'location:' ) === 0 ) {
-						$redirectLocation = trim( substr( $headerLine, 9 ) );
-					}
-					return strlen( $headerLine );
-				},
-				CURLOPT_WRITEFUNCTION => static function ( $ch, string $chunk ) use ( &$body ): int {
-					if ( strlen( $body ) + strlen( $chunk ) > self::MAX_RESPONSE_BYTES ) {
-						return 0;
-					}
-					$body .= $chunk;
-					return strlen( $chunk );
-				},
-			];
-			if ( defined( 'CURLPROTO_HTTP' ) && defined( 'CURLPROTO_HTTPS' ) ) {
-				$opts[CURLOPT_PROTOCOLS] = CURLPROTO_HTTP | CURLPROTO_HTTPS;
-			}
+			$options = $this->requestOptions( $headers, $this->timeout, min( 5, $this->timeout ) );
+			// isSafeOutboundUrl() only checks the IPv4 addresses of a host.
 			$host = (string)parse_url( $currentUrl, PHP_URL_HOST );
-			if ( $this->proxy === '' && defined( 'CURL_IPRESOLVE_V4' ) && ( $host === '' || $host[0] !== '[' ) ) {
-				$opts[CURLOPT_IPRESOLVE] = CURL_IPRESOLVE_V4;
+			if ( $this->proxy === '' && ( $host === '' || $host[0] !== '[' ) ) {
+				$options['force_ip_resolve'] = 'v4';
 			}
-			curl_setopt_array( $ch, $opts );
-			if ( $this->proxy !== '' ) {
-				curl_setopt( $ch, CURLOPT_PROXY, $this->proxy );
-			}
-			$ok = curl_exec( $ch );
-			$httpCode = (int)curl_getinfo( $ch, CURLINFO_HTTP_CODE );
-			unset( $ch );
+			$response = WandaHttp::sendCapped( 'GET', $currentUrl, $options, self::MAX_RESPONSE_BYTES );
+			$httpCode = $response['code'];
 
 			if ( in_array( $httpCode, [ 301, 302, 303, 307, 308 ], true ) ) {
-				if ( $redirectLocation !== null ) {
-					$nextUrl = self::resolveRedirectUrl( $currentUrl, $redirectLocation );
+				if ( $response['location'] !== '' ) {
+					$nextUrl = self::resolveRedirectUrl( $currentUrl, $response['location'] );
 					if ( $nextUrl !== null && $this->isSafeOutboundUrl( $nextUrl ) ) {
 						$currentUrl = $nextUrl;
 						continue;
@@ -1625,13 +1557,10 @@ class WebSearchHandler {
 				}
 				return null;
 			}
-			if ( $ok === false && $body === '' ) {
-				return null;
-			}
 			if ( $httpCode !== 200 ) {
 				return null;
 			}
-			return $body;
+			return $response['body'];
 		}
 		return null;
 	}
@@ -1645,44 +1574,41 @@ class WebSearchHandler {
 	 * @return array|null
 	 */
 	protected function httpPostJson( string $url, array $payload, array $extraHeaders = [] ): ?array {
-		$ch = curl_init( $url );
-		if ( $ch === false ) {
-			return null;
-		}
-		$headers = array_merge( [ 'Content-Type: application/json' ], $extraHeaders );
-		$body = '';
-		$opts = [
-			CURLOPT_POST => true,
-			CURLOPT_POSTFIELDS => json_encode( $payload ),
-			CURLOPT_RETURNTRANSFER => false,
-			CURLOPT_FOLLOWLOCATION => false,
-			CURLOPT_TIMEOUT => $this->timeout,
-			CURLOPT_CONNECTTIMEOUT => min( 5, $this->timeout ),
-			CURLOPT_USERAGENT => self::USER_AGENT,
-			CURLOPT_HTTPHEADER => $headers,
-			CURLOPT_WRITEFUNCTION => static function ( $ch, string $chunk ) use ( &$body ): int {
-				if ( strlen( $body ) + strlen( $chunk ) > self::MAX_RESPONSE_BYTES ) {
-					return 0;
-				}
-				$body .= $chunk;
-				return strlen( $chunk );
-			},
-		];
-		if ( defined( 'CURLPROTO_HTTP' ) && defined( 'CURLPROTO_HTTPS' ) ) {
-			$opts[CURLOPT_PROTOCOLS] = CURLPROTO_HTTP | CURLPROTO_HTTPS;
-		}
-		curl_setopt_array( $ch, $opts );
-		if ( $this->proxy !== '' ) {
-			curl_setopt( $ch, CURLOPT_PROXY, $this->proxy );
-		}
-		$ok = curl_exec( $ch );
-		$httpCode = (int)curl_getinfo( $ch, CURLINFO_HTTP_CODE );
-		unset( $ch );
+		$options = $this->requestOptions(
+			array_merge( [ 'Content-Type: application/json' ], $extraHeaders ),
+			$this->timeout,
+			min( 5, $this->timeout )
+		);
+		$options['body'] = json_encode( $payload );
+		$response = WandaHttp::sendCapped( 'POST', $url, $options, self::MAX_RESPONSE_BYTES );
 
-		if ( ( $ok === false && $body === '' ) || $httpCode < 200 || $httpCode >= 300 ) {
+		if ( $response['code'] < 200 || $response['code'] >= 300 ) {
 			return null;
 		}
-		$decoded = json_decode( $body, true );
+		$decoded = json_decode( $response['body'], true );
 		return is_array( $decoded ) ? $decoded : null;
+	}
+
+	/**
+	 * @param string[] $headers "Name: value" lines
+	 * @param int $timeout
+	 * @param int $connectTimeout
+	 * @return array Guzzle request options
+	 */
+	private function requestOptions( array $headers, int $timeout, int $connectTimeout ): array {
+		$headerMap = [ 'User-Agent' => self::USER_AGENT ];
+		foreach ( $headers as $header ) {
+			[ $name, $value ] = explode( ':', $header, 2 );
+			$headerMap[$name] = trim( $value );
+		}
+		$options = [
+			'headers' => $headerMap,
+			'timeout' => $timeout,
+			'connect_timeout' => $connectTimeout,
+		];
+		if ( $this->proxy !== '' ) {
+			$options['proxy'] = $this->proxy;
+		}
+		return $options;
 	}
 }

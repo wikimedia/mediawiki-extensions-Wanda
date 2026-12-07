@@ -350,39 +350,28 @@ class WikibaseQueryHandler {
 	 * @return array map of key => hit|null
 	 */
 	private function multiSearch( array $pairs, string $searchLang ): array {
-		$mh = curl_multi_init();
-		$handles = [];
+		$urls = [];
 		foreach ( $pairs as $key => $info ) {
-			$ch = $this->buildSearchHandle( $info['label'], $info['type'], $searchLang );
-			curl_multi_add_handle( $mh, $ch );
-			$handles[$key] = [ 'ch' => $ch, 'label' => $info['label'] ];
+			$urls[$key] = $this->buildSearchUrl( $info['label'], $info['type'], $searchLang );
 		}
 
-		$running = null;
-		do {
-			curl_multi_exec( $mh, $running );
-			if ( $running > 0 ) {
-				curl_multi_select( $mh, 1.0 );
-			}
-		} while ( $running > 0 );
+		$responses = WandaHttp::getMultiple( $urls, [
+			'timeout' => $this->sparqlTimeout,
+			'allow_redirects' => [ 'max' => 3 ],
+			'headers' => [
+				'User-Agent' => self::USER_AGENT,
+				'Accept' => 'application/json',
+			],
+		] );
 
 		$out = [];
-		foreach ( $handles as $key => $h ) {
-			$body = curl_multi_getcontent( $h['ch'] );
-			$code = (int)curl_getinfo( $h['ch'], CURLINFO_HTTP_CODE );
-			curl_multi_remove_handle( $mh, $h['ch'] );
-			$out[$key] = $this->parseSearchResponse( $body, $code, $h['label'] );
+		foreach ( $responses as $key => $response ) {
+			$out[$key] = $this->parseSearchResponse( $response['body'], $response['code'], $pairs[$key]['label'] );
 		}
-		curl_multi_close( $mh );
 		return $out;
 	}
 
-	/**
-	 * Build (but do not execute) a cURL handle for one wbsearchentities request.
-	 *
-	 * @return \CurlHandle|resource
-	 */
-	private function buildSearchHandle( string $label, string $type, string $lang ) {
+	private function buildSearchUrl( string $label, string $type, string $lang ): string {
 		$params = http_build_query( [
 			'action'   => 'wbsearchentities',
 			'search'   => $label,
@@ -391,28 +380,16 @@ class WikibaseQueryHandler {
 			'limit'    => 5,
 			'type'     => $type,
 		] );
-		$url = rtrim( $this->apiUrl, '/' ) . '?' . $params;
-
-		$ch = curl_init( $url );
-		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
-		curl_setopt( $ch, CURLOPT_TIMEOUT, $this->sparqlTimeout );
-		curl_setopt( $ch, CURLOPT_FOLLOWLOCATION, true );
-		curl_setopt( $ch, CURLOPT_MAXREDIRS, 3 );
-		curl_setopt( $ch, CURLOPT_HTTPHEADER, [
-			'User-Agent: ' . self::USER_AGENT,
-			'Accept: application/json',
-		] );
-		return $ch;
+		return rtrim( $this->apiUrl, '/' ) . '?' . $params;
 	}
 
 	/**
 	 * Parse a wbsearchentities response body into a hit, preferring exact label matches.
 	 *
-	 * @param string|false $body
 	 * @return array|null {id, label, description} or null on miss
 	 */
-	private function parseSearchResponse( $body, int $httpCode, string $label ): ?array {
-		if ( $body === false || $httpCode !== 200 || !is_string( $body ) ) {
+	private function parseSearchResponse( string $body, int $httpCode, string $label ): ?array {
+		if ( $httpCode !== 200 ) {
 			return null;
 		}
 		$data = json_decode( $body, true );
@@ -531,18 +508,18 @@ class WikibaseQueryHandler {
 			'timeout' => self::SPARQL_SERVER_TIMEOUT_MS,
 		] );
 		$headers = [
-			'Content-Type: application/x-www-form-urlencoded',
-			'Accept: application/sparql-results+json',
-			'User-Agent: ' . self::USER_AGENT,
+			'Content-Type' => 'application/x-www-form-urlencoded',
+			'Accept' => 'application/sparql-results+json',
+			'User-Agent' => self::USER_AGENT,
 		];
 
 		$httpCode = 0;
-		$response = $this->curlPost( $url, $body, $headers, $httpCode, $this->sparqlTimeout );
+		$response = $this->httpPost( $url, $body, $headers, $httpCode, $this->sparqlTimeout );
 
 		// Retry once on transient endpoint errors (rate-limit / gateway issues)
 		if ( $response === null && in_array( $httpCode, [ 429, 502, 503, 504 ], true ) ) {
 			usleep( 1000000 );
-			$response = $this->curlPost( $url, $body, $headers, $httpCode, $this->sparqlTimeout );
+			$response = $this->httpPost( $url, $body, $headers, $httpCode, $this->sparqlTimeout );
 		}
 
 		if ( $response === null ) {
@@ -580,7 +557,7 @@ class WikibaseQueryHandler {
 				if ( $type === 'uri' ) {
 					// Shorten Wikidata URIs to just the Q/P identifier. Matches both
 					// entity IRIs (.../entity/Q42) and statement IRIs (.../statement/Q42-uuid).
-					if ( preg_match( '#/(Q\d+|P\d+)(?:[-#].*)?$#', $value, $m ) ) {
+					if ( preg_match( '~/(Q\d+|P\d+)(?:[-#].*)?$~', $value, $m ) ) {
 						$value = $m[1];
 					}
 				}
@@ -813,76 +790,32 @@ class WikibaseQueryHandler {
 	}
 
 	/**
-	 * Generic cURL POST helper.
-	 *
 	 * @param string $url
 	 * @param string $data
-	 * @param array $headers
-	 * @param int &$outHttpCode Populated with the HTTP response code (0 on cURL error)
+	 * @param string[] $headers Map of name to value
+	 * @param int &$outHttpCode Populated with the HTTP response code (0 if none was received)
+	 * @param int $timeout
 	 * @return string|null Response body or null on failure
 	 */
-	private function curlPost(
+	private function httpPost(
 		string $url,
 		string $data,
 		array $headers,
-		int &$outHttpCode = 0,
-		?int $timeoutOverride = null
+		int &$outHttpCode,
+		int $timeout
 	): ?string {
-		$ch = curl_init( $url );
-		curl_setopt( $ch, CURLOPT_CUSTOMREQUEST, 'POST' );
-		curl_setopt( $ch, CURLOPT_POSTFIELDS, $data );
-		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
-		curl_setopt( $ch, CURLOPT_TIMEOUT, $timeoutOverride ?? $this->timeout );
-		curl_setopt( $ch, CURLOPT_HTTPHEADER, $headers );
+		$response = WandaHttp::send( 'POST', $url, [
+			'body' => $data,
+			'headers' => $headers,
+			'timeout' => $timeout,
+		] );
+		$outHttpCode = $response['code'];
 
-		$response = curl_exec( $ch );
-		$outHttpCode = (int)curl_getinfo( $ch, CURLINFO_HTTP_CODE );
-		$curlError = curl_error( $ch );
-		unset( $ch );
-
-		if ( $curlError ) {
-			wfDebugLog( 'Wanda', 'WikibaseQueryHandler cURL POST error: ' . $curlError );
-			return null;
-		}
 		if ( $outHttpCode !== 200 ) {
 			wfDebugLog( 'Wanda', 'WikibaseQueryHandler POST HTTP ' . $outHttpCode . ': ' .
-				substr( (string)$response, 0, 300 ) );
+				substr( $response['body'], 0, 300 ) );
 			return null;
 		}
-		return $response;
-	}
-
-	/**
-	 * Generic cURL GET helper.
-	 *
-	 * @param string $url
-	 * @param array $headers
-	 * @param int &$outHttpCode Populated with the HTTP response code (0 on cURL error)
-	 * @return string|null Response body or null on failure
-	 */
-	private function curlGet( string $url, array $headers = [], int &$outHttpCode = 0 ): ?string {
-		$ch = curl_init( $url );
-		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
-		curl_setopt( $ch, CURLOPT_TIMEOUT, $this->timeout );
-		curl_setopt( $ch, CURLOPT_FOLLOWLOCATION, true );
-		curl_setopt( $ch, CURLOPT_MAXREDIRS, 3 );
-		if ( !empty( $headers ) ) {
-			curl_setopt( $ch, CURLOPT_HTTPHEADER, $headers );
-		}
-
-		$response = curl_exec( $ch );
-		$outHttpCode = (int)curl_getinfo( $ch, CURLINFO_HTTP_CODE );
-		$curlError = curl_error( $ch );
-		unset( $ch );
-
-		if ( $curlError ) {
-			wfDebugLog( 'Wanda', 'WikibaseQueryHandler cURL GET error: ' . $curlError );
-			return null;
-		}
-		if ( $outHttpCode !== 200 ) {
-			wfDebugLog( 'Wanda', 'WikibaseQueryHandler GET HTTP ' . $outHttpCode . ' for: ' . $url );
-			return null;
-		}
-		return $response;
+		return $response['body'];
 	}
 }

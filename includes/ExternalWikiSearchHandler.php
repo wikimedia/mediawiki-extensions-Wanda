@@ -5,9 +5,8 @@
  * Fetches prose context from external public MediaWiki wikis for Wanda.
  *
  *   - Returns ['content','sources','num_results','steps']
- *   - Uses curl_multi for parallel HTTP across all configured wikis
+ *   - Queries all configured wikis in parallel
  *   - Probes each wiki's capabilities via meta=siteinfo before querying
- *   - Retries on transient errors (429, 502, 503, 504)
  *   - Process-local capability cache so siteinfo is fetched once per request
  *   - Integrated with the existing sources= parameter (value: 'externalwiki')
  *   - Confidence-gated: skips if local ES score already exceeds threshold
@@ -223,29 +222,19 @@ class ExternalWikiSearchHandler {
 			return;
 		}
 
-		$mh      = curl_multi_init();
-		$handles = [];
-
+		$urls = [];
 		foreach ( $needed as $baseUrl ) {
-			$apiUrl = $this->apiUrl( $baseUrl, [
+			$urls[$baseUrl] = $this->apiUrl( $baseUrl, [
 				'action'  => 'query',
 				'meta'    => 'siteinfo',
 				'siprop'  => 'extensions',
 				'format'  => 'json',
 			] );
-			$ch = $this->buildGetHandle( $apiUrl );
-			curl_multi_add_handle( $mh, $ch );
-			$handles[$baseUrl] = $ch;
 		}
 
-		$this->multiExec( $mh );
-
-		foreach ( $handles as $baseUrl => $ch ) {
-			$body     = curl_multi_getcontent( $ch );
-			$httpCode = (int)curl_getinfo( $ch, CURLINFO_HTTP_CODE );
-			curl_multi_remove_handle( $mh, $ch );
-
-			if ( $httpCode !== 200 || $body === false || $body === '' ) {
+		foreach ( $this->fetchAll( $urls ) as $baseUrl => $response ) {
+			$body = $response['body'];
+			if ( $response['code'] !== 200 || $body === '' ) {
 				// On probe failure, assume minimal capability set
 				self::$capabilityCache[$baseUrl] = $this->defaultCapabilities();
 				wfDebugLog( 'Wanda', 'ExternalWikiSearch: siteinfo probe failed for ' . $baseUrl );
@@ -261,8 +250,6 @@ class ExternalWikiSearchHandler {
 				json_encode( self::$capabilityCache[$baseUrl] )
 			);
 		}
-
-		curl_multi_close( $mh );
 	}
 
 	/**
@@ -307,8 +294,7 @@ class ExternalWikiSearchHandler {
 	 * @return array
 	 */
 	private function parallelSearch( string $query ): array {
-		$mh      = curl_multi_init();
-		$handles = [];
+		$urls = [];
 
 		foreach ( $this->allowedWikis as $name => $wiki ) {
 			$baseUrl = $this->normaliseUrl( $wiki['url'] ?? '' );
@@ -316,7 +302,7 @@ class ExternalWikiSearchHandler {
 				continue;
 			}
 
-			$apiUrl = $this->apiUrl( $baseUrl, [
+			$urls[$baseUrl] = $this->apiUrl( $baseUrl, [
 				'action'        => 'query',
 				'list'          => 'search',
 				'srsearch'      => $query,
@@ -326,26 +312,13 @@ class ExternalWikiSearchHandler {
 				'format'        => 'json',
 				'formatversion' => 2,
 			] );
-
-			$ch = $this->buildGetHandle( $apiUrl );
-			curl_multi_add_handle( $mh, $ch );
-			$handles[$baseUrl] = $ch;
 		}
-
-		if ( empty( $handles ) ) {
-			curl_multi_close( $mh );
-			return [];
-		}
-
-		$this->multiExec( $mh );
 
 		$results = [];
-		foreach ( $handles as $baseUrl => $ch ) {
-			$body     = curl_multi_getcontent( $ch );
-			$httpCode = (int)curl_getinfo( $ch, CURLINFO_HTTP_CODE );
-			curl_multi_remove_handle( $mh, $ch );
-
-			if ( $httpCode !== 200 || $body === false ) {
+		foreach ( $this->fetchAll( $urls ) as $baseUrl => $response ) {
+			$body     = $response['body'];
+			$httpCode = $response['code'];
+			if ( $httpCode !== 200 ) {
 				wfDebugLog(
 					'Wanda',
 					'ExternalWikiSearch: search HTTP ' . $httpCode . ' from ' . $baseUrl
@@ -365,7 +338,6 @@ class ExternalWikiSearchHandler {
 			}
 		}
 
-		curl_multi_close( $mh );
 		return $results;
 	}
 
@@ -385,9 +357,8 @@ class ExternalWikiSearchHandler {
 	 * @return array [ baseUrl => [ ['title','extract','url','wikibaseItem'], ... ] ]
 	 */
 	private function parallelFetchExtracts( array $searchResults ): array {
-		$mh      = curl_multi_init();
-		$handles = [];
-		// [ baseUrl => [ 'ch', 'titles', 'strategy' ] ]
+		$urls = [];
+		$strategies = [];
 
 		foreach ( $searchResults as $baseUrl => $hits ) {
 			$titles   = array_column( $hits, 'title' );
@@ -429,27 +400,16 @@ class ExternalWikiSearchHandler {
 				];
 			}
 
-			$apiUrl = $this->apiUrl( $baseUrl, $params );
-			$ch     = $this->buildGetHandle( $apiUrl );
-			curl_multi_add_handle( $mh, $ch );
-			$handles[$baseUrl] = [
-				'ch'       => $ch,
-				'titles'   => $titles,
-				'strategy' => $strategy,
-			];
+			$urls[$baseUrl] = $this->apiUrl( $baseUrl, $params );
+			$strategies[$baseUrl] = $strategy;
 		}
 
-		$this->multiExec( $mh );
-
 		$results = [];
-		foreach ( $handles as $baseUrl => $info ) {
-			$ch       = $info['ch'];
-			$strategy = $info['strategy'];
-			$body     = curl_multi_getcontent( $ch );
-			$httpCode = (int)curl_getinfo( $ch, CURLINFO_HTTP_CODE );
-			curl_multi_remove_handle( $mh, $ch );
-
-			if ( $httpCode !== 200 || $body === false ) {
+		foreach ( $this->fetchAll( $urls ) as $baseUrl => $response ) {
+			$strategy = $strategies[$baseUrl];
+			$body     = $response['body'];
+			$httpCode = $response['code'];
+			if ( $httpCode !== 200 ) {
 				wfDebugLog(
 					'Wanda',
 					'ExternalWikiSearch: extract fetch HTTP ' . $httpCode .
@@ -466,7 +426,6 @@ class ExternalWikiSearchHandler {
 			}
 		}
 
-		curl_multi_close( $mh );
 		return $results;
 	}
 
@@ -558,39 +517,18 @@ class ExternalWikiSearchHandler {
 	}
 
 	/**
-	 * Build a cURL GET handle (do not execute yet).
-	 *
-	 * @param string $url
-	 * @return \CurlHandle|resource
+	 * @param string[] $urls
+	 * @return array[] Responses, with the same keys as $urls
 	 */
-	private function buildGetHandle( string $url ) {
-		$ch = curl_init( $url );
-		curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
-		curl_setopt( $ch, CURLOPT_TIMEOUT, $this->timeout );
-		curl_setopt( $ch, CURLOPT_FOLLOWLOCATION, true );
-		curl_setopt( $ch, CURLOPT_MAXREDIRS, 3 );
-		curl_setopt( $ch, CURLOPT_HTTPHEADER, [
-			'User-Agent: ' . self::USER_AGENT,
-			'Accept: application/json',
+	private function fetchAll( array $urls ): array {
+		return WandaHttp::getMultiple( $urls, [
+			'timeout' => $this->timeout,
+			'allow_redirects' => [ 'max' => 3 ],
+			'headers' => [
+				'User-Agent' => self::USER_AGENT,
+				'Accept' => 'application/json',
+			],
 		] );
-		return $ch;
-	}
-
-	/**
-	 * Run a curl_multi handle to completion with retry on transient errors.
-	 *
-	 * Mirrors the retry pattern used in WikidataQueryHandler::executeSparqlQuery().
-	 *
-	 * @param \CurlMultiHandle|resource $mh
-	 */
-	private function multiExec( $mh ): void {
-		$running = null;
-		do {
-			$status = curl_multi_exec( $mh, $running );
-			if ( $running > 0 ) {
-				curl_multi_select( $mh, 1.0 );
-			}
-		} while ( $running > 0 && $status === CURLM_OK );
 	}
 
 	/**
