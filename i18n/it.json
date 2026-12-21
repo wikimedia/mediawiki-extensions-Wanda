@@ -25,7 +25,7 @@
 	"wanda-api-error-edit-permission": "Non si dispone dei permessi necessari per modificare le pagine con Wanda.",
 	"wanda-api-error-edit-failed": "La modifica non può essere salvata.",
 	"wanda-edit-candidates": "Pagine da modificare",
-	"wanda-edit-research-failed": "non riuscito",
+	"wanda-edit-research-failed": "Non riuscito",
 	"wanda-api-error-rate-limit": "Hai inviato troppe richieste. Attendi qualche istante prima di riprovare.",
 	"wanda-api-error-budget-exceeded": "Hai raggiunto il limite giornaliero di $1 token. Oggi ti restano ancora $2 token. Il limite si azzererà a mezzanotte UTC."
 }
