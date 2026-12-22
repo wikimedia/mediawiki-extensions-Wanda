@@ -1,0 +1,22 @@
+{
+	"@metadata": {
+		"authors": [
+			"Saraiki",
+			"Tauqeerkhansurani"
+		]
+	},
+	"wanda-desc": "ChatbotforMediaWiki",
+	"wanda-chat-welcometext": "السلام علیکم! میں Wanda ہاں، تہاݙا AI معاون۔",
+	"wanda-chat-welcomedesc": "اپݨی وکی بارے کہیں وی ڳالھ دا سوال پچھو، تے میں مدد کرݨ دی کوشش کریساں!",
+	"wanda-chat-pdftotext-error": "مہربانی کرکے یقینی بݨاؤ جو pdftotext سہولت انسٹال ہے تے ورتݨ کیتے تیار ہے۔",
+	"wanda-floating-chat-title": "Wanda نال چیٹ کرو",
+	"wanda-api-error-empty-question": "مہربانی کرکے درست سوال ݙیو۔",
+	"wanda-api-error-config-invalid": "چیٹ سروس درست ترتیب ݙتی ڳئی کائنی۔ مہربانی کرکے منتظم نال رابطہ کرو۔",
+	"wanda-api-error-no-index": "میں متعلقہ وکی معلومات کائنی لبھ سڳا کیوں جو کوئی انڈیکس کائنی ملیا۔ مہربانی کرکے یقینی بݨاؤ جو مواد انڈیکس تھی ڳیا ہے۔",
+	"wanda-api-error-no-results": "میں وکی اِچ اوں موضوع بارے متعلقہ معلومات کائنی لبھ سڳا۔",
+	"wanda-api-error-generation-failed": "میں کوں ہُݨ جواب بݨاوݨ اِچ مشکل تھیندی پئی ہے۔ مہربانی کرکے بعد اِچ ول کوشش کرو۔",
+	"wanda-api-error-openai-key": "OpenAI API کلید ترتیب ݙتی ڳئی کائنی۔",
+	"wanda-api-error-anthropic-key": "Anthropic API کلید ترتیب ݙتی ڳئی کائنی۔",
+	"wanda-api-error-azure-key": "Azure API کلید ترتیب ݙتی ڳئی کائنی۔",
+	"wanda-api-error-fallback": "میں کوں اوندے بارے یقین کائنی۔"
+}
