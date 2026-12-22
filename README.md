@@ -207,7 +207,11 @@ $wgWandaSearchEngineUsername = 'wanda';
 $wgWandaSearchEnginePassword = 'your-password';
 ```
 
-The credentials are sent with HTTP Basic authentication, so use an `https://` URL unless the connection stays on a trusted network. The server's certificate is verified; for a self-signed or private certificate authority, add it to the trust store used by PHP's cURL (for example with the `curl.cainfo` setting in `php.ini`).
+The credentials are sent with HTTP Basic authentication, so use an `https://` URL unless the connection stays on a trusted network. The server's certificate is verified. If it was issued by a private certificate authority, set `$wgWandaSearchEngineCAFile` to the path of that authority's certificate file (PEM format). It is used only for the search engine, so connections to other services, such as the LLM provider, still use PHP's usual trusted authorities:
+
+```php
+$wgWandaSearchEngineCAFile = '/etc/ssl/certs/search-ca.pem';
+```
 
 The user needs permission to create, read, write and search Wanda's index, and to view its metadata. Without `$wgWandaSearchEngineIndex`, it also needs permission to list indices, so set an index name if the user is restricted to particular indices.
 

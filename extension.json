@@ -334,6 +334,7 @@
 		"WandaSearchEngineIndex": null,
 		"WandaSearchEngineUsername": null,
 		"WandaSearchEnginePassword": null,
+		"WandaSearchEngineCAFile": null,
 		"WandaVectorSearchMinScore": 1.7,
 		"WandaLLMMaxTokens": 1000,
 		"WandaLLMTemperature": "0.7",

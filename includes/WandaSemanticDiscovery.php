@@ -58,23 +58,43 @@ class WandaSemanticDiscovery {
 	}
 
 	/**
-	 * Adds the search engine login, if one is configured, to a request.
+	 * The cURL options for the search engine login and certificate authority, if configured.
+	 *
+	 * @param Config $config
+	 * @return array
+	 */
+	public static function getSearchEngineCurlOptions( Config $config ): array {
+		$options = [];
+		$username = $config->has( 'WandaSearchEngineUsername' )
+			? (string)$config->get( 'WandaSearchEngineUsername' )
+			: '';
+		if ( $username !== '' ) {
+			$password = $config->has( 'WandaSearchEnginePassword' )
+				? (string)$config->get( 'WandaSearchEnginePassword' )
+				: '';
+			$options[CURLOPT_HTTPAUTH] = CURLAUTH_BASIC;
+			$options[CURLOPT_USERPWD] = "$username:$password";
+		}
+		$caFile = $config->has( 'WandaSearchEngineCAFile' )
+			? trim( (string)$config->get( 'WandaSearchEngineCAFile' ) )
+			: '';
+		if ( $caFile !== '' ) {
+			$options[CURLOPT_CAINFO] = $caFile;
+		}
+		return $options;
+	}
+
+	/**
+	 * Adds the search engine login and certificate authority, if configured, to a request.
 	 *
 	 * @param \CurlHandle|resource $ch
 	 * @param Config $config
 	 */
 	public static function applySearchEngineAuth( $ch, Config $config ): void {
-		$username = $config->has( 'WandaSearchEngineUsername' )
-			? (string)$config->get( 'WandaSearchEngineUsername' )
-			: '';
-		if ( $username === '' ) {
-			return;
+		$options = self::getSearchEngineCurlOptions( $config );
+		if ( $options ) {
+			curl_setopt_array( $ch, $options );
 		}
-		$password = $config->has( 'WandaSearchEnginePassword' )
-			? (string)$config->get( 'WandaSearchEnginePassword' )
-			: '';
-		curl_setopt( $ch, CURLOPT_HTTPAUTH, CURLAUTH_BASIC );
-		curl_setopt( $ch, CURLOPT_USERPWD, "$username:$password" );
 	}
 
 	/**

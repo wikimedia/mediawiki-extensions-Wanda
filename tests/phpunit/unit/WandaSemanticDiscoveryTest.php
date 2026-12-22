@@ -28,6 +28,36 @@ class WandaSemanticDiscoveryTest extends MediaWikiUnitTestCase {
 		$this->assertSame( [ 'PageB', 'PageA', 'PageC' ], $fused );
 	}
 
+	public function testSearchEngineCurlOptions() {
+		$config = new HashConfig( [
+			'WandaSearchEngineUsername' => 'wanda',
+			'WandaSearchEnginePassword' => 'pass:word',
+			'WandaSearchEngineCAFile' => ' /etc/ssl/search-ca.pem ',
+		] );
+
+		$this->assertSame( [
+			CURLOPT_HTTPAUTH => CURLAUTH_BASIC,
+			CURLOPT_USERPWD => 'wanda:pass:word',
+			CURLOPT_CAINFO => '/etc/ssl/search-ca.pem',
+		], WandaSemanticDiscovery::getSearchEngineCurlOptions( $config ) );
+	}
+
+	public function testSearchEngineCurlOptionsWithoutSettings() {
+		$this->assertSame( [], WandaSemanticDiscovery::getSearchEngineCurlOptions( new HashConfig( [] ) ) );
+		$this->assertSame( [], WandaSemanticDiscovery::getSearchEngineCurlOptions( new HashConfig( [
+			'WandaSearchEngineUsername' => null,
+			'WandaSearchEngineCAFile' => '',
+		] ) ) );
+	}
+
+	public function testSearchEngineCurlOptionsCertificateAuthorityWithoutLogin() {
+		$options = WandaSemanticDiscovery::getSearchEngineCurlOptions(
+			new HashConfig( [ 'WandaSearchEngineCAFile' => '/ca.pem' ] )
+		);
+
+		$this->assertSame( [ CURLOPT_CAINFO => '/ca.pem' ], $options );
+	}
+
 	public function testFuseRankingsSingleRetrieverPreservesOrder() {
 		$titles = [ 'Alpha', 'Beta', 'Gamma' ];
 		$fused = WandaSemanticDiscovery::fuseRankings( [ $titles ] );
