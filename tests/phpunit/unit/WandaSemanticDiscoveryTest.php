@@ -179,4 +179,18 @@ class WandaSemanticDiscoveryTest extends MediaWikiUnitTestCase {
 		$this->expectException( RuntimeException::class );
 		( new WandaSemanticDiscovery( $context ) )->detectIndex();
 	}
+
+	public function testVectorFieldMapping() {
+		$this->assertSame(
+			[ 'type' => 'knn_vector', 'dimension' => 768 ],
+			WandaSemanticDiscovery::vectorFieldMapping( 768 )
+		);
+	}
+
+	public function testVectorScoreScript() {
+		$this->assertSame(
+			"1.0 + cosineSimilarity(params.query_vector, doc['content_vectors.vector'])",
+			WandaSemanticDiscovery::vectorScoreScript()
+		);
+	}
 }

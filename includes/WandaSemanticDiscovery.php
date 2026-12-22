@@ -12,7 +12,7 @@ use stdClass;
 
 /**
  * Hybrid semantic and keyword retrieval service combining dense-vector search
- * and BM25 search over the Elasticsearch content index.
+ * and BM25 search over the OpenSearch content index.
  */
 class WandaSemanticDiscovery {
 
@@ -95,6 +95,26 @@ class WandaSemanticDiscovery {
 		if ( $options ) {
 			curl_setopt_array( $ch, $options );
 		}
+	}
+
+	/**
+	 * The mapping of the vector field of the content index.
+	 *
+	 * @param int $dimensions
+	 * @return array
+	 */
+	public static function vectorFieldMapping( int $dimensions ): array {
+		return [ 'type' => 'knn_vector', 'dimension' => $dimensions ];
+	}
+
+	/**
+	 * The script that scores a stored vector against the query vector: the
+	 * cosine similarity plus one, so scores run from 0 to 2.
+	 *
+	 * @return string
+	 */
+	public static function vectorScoreScript(): string {
+		return "1.0 + cosineSimilarity(params.query_vector, doc['content_vectors.vector'])";
 	}
 
 	/**
@@ -434,7 +454,7 @@ class WandaSemanticDiscovery {
 							'query' => [ 'match_all' => new stdClass() ],
 							'script' => [
 								'source' =>
-									"cosineSimilarity(params.query_vector, 'content_vectors.vector') + 1.0",
+									self::vectorScoreScript(),
 								'params' => [ 'query_vector' => $embedding ],
 							],
 						],

@@ -47,7 +47,7 @@ $wgWandaLLMModel = 'gemma:2b'; // Model name to use for the LLM provider
 
 $wgWandaLLMApiEndpoint = 'http://localhost:11434/api/'; // API endpoint URL for the LLM provider
 
-// Search engine (Elasticsearch or OpenSearch) configuration
+// Search engine (OpenSearch) configuration
 $wgWandaSearchEngineUrl = 'http://localhost:9200';
 
 // $wgWandaSearchEngineIndex = 'my_wiki_content'; // Optional index name, see "Indexing Content"
@@ -169,7 +169,7 @@ Visit `Special:Wanda` on your wiki to access the full-featured chat interface.
 
 ### Indexing Content
 
-To enable the chatbot to answer questions about your wiki content, you need to index your pages in Elasticsearch. Use the maintenance script:
+To enable the chatbot to answer questions about your wiki content, you need to index your pages in OpenSearch. Use the maintenance script:
 
 ```bash
 php extensions/Wanda/maintenance/ReindexAllPages.php
@@ -184,6 +184,10 @@ php extensions/Wanda/maintenance/ReindexAllPages.php --inline
 ```
 
 Redirects are not indexed.
+
+#### Moving from Elasticsearch
+
+Earlier versions of Wanda created the index for Elasticsearch, whose vector field type OpenSearch does not accept. To switch, point `$wgWandaSearchEngineUrl` at an OpenSearch server and run `ReindexAllPages.php`. Wanda creates a new index there. An index on the Elasticsearch server is not read any more and can be deleted.
 
 #### Index Name
 
@@ -252,7 +256,7 @@ php extensions/Wanda/maintenance/ReindexAllPages.php
 
 ## Cargo Integration
 
-Wanda can query structured data stored in [Cargo](https://www.mediawiki.org/wiki/Extension:Cargo) tables alongside its Elasticsearch-based search. When enabled, Wanda uses the LLM to generate structured queries against Cargo tables based on the user's natural language question.
+Wanda can query structured data stored in [Cargo](https://www.mediawiki.org/wiki/Extension:Cargo) tables alongside its OpenSearch-based search. When enabled, Wanda uses the LLM to generate structured queries against Cargo tables based on the user's natural language question.
 
 ### Setup
 
@@ -269,7 +273,7 @@ $wgWandaCargoExcludedTables = ['InternalTable', 'TempData'];
 1. Wanda auto-discovers all Cargo tables and their schemas
 2. When a user asks a question, the LLM receives the table schemas and generates a structured Cargo query (or determines no query is relevant)
 3. The query is validated and executed against the Cargo database
-4. Results are combined with Elasticsearch results and fed to the LLM for the final answer
+4. Results are combined with OpenSearch results and fed to the LLM for the final answer
 
 ### Source Citations
 
@@ -416,7 +420,7 @@ A write API module `wandaedit` powers the feature (requires a CSRF token and POS
 
 - MediaWiki 1.36.0 or later
 - PHP 7.4 or later
-- Elasticsearch (with dense_vector support for semantic search)
+- OpenSearch with the k-NN plugin, which OpenSearch's standard distributions include. Elasticsearch is not supported
 - One of the supported LLM providers:
   - Ollama (self-hosted)
   - OpenAI API access
@@ -427,15 +431,15 @@ A write API module `wandaedit` powers the feature (requires a CSRF token and POS
 
 ## Architecture
 
-1. **Content Indexing**: Wiki pages (and extracted PDF text) are chunked and stored in Elasticsearch with semantic embeddings
+1. **Content Indexing**: Wiki pages (and extracted PDF text) are chunked and stored in OpenSearch with semantic embeddings
 2. **Query Processing**: User queries are converted to embeddings using the configured embedding model
-3. **Vector Search**: Elasticsearch performs cosine similarity search with configurable threshold
+3. **Vector Search**: OpenSearch performs cosine similarity search with configurable threshold
    - **Similarity Score Range**: 1.0 (no similarity) to 2.0 (perfect match)
    - **Default Threshold**: 1.7 (cosine similarity ≥ 0.7)
    - **Configuration**: Adjustable via `$wgWandaVectorSearchMinScore`
 4. **Fallback Strategy**: If vector search fails or returns no results, falls back to text-based BM25 search
-5. **Cargo Queries**: If enabled, the LLM generates structured queries against Cargo tables in parallel; results are merged with Elasticsearch context
-6. **Response Generation**: The LLM generates answers based on the combined context from Elasticsearch and Cargo
+5. **Cargo Queries**: If enabled, the LLM generates structured queries against Cargo tables in parallel; results are merged with OpenSearch context
+6. **Response Generation**: The LLM generates answers based on the combined context from OpenSearch and Cargo
 7. **Incremental Updates**: Page and file upload hooks queue jobs that regenerate embeddings and update the index
 
 ## Security Considerations

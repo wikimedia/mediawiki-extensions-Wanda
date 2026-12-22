@@ -17,7 +17,15 @@ if ( $index === 'secured' ) {
 	http_response_code( $statuses[$index] ?? 404 );
 } elseif ( $method === 'PUT' ) {
 	$statuses = [ 'missing' => 200, 'raced' => 400, 'rejected' => 400 ];
-	http_response_code( $statuses[$index] ?? 500 );
+	$status = $statuses[$index] ?? 500;
+	if ( $index === 'missing' ) {
+		// Only OpenSearch's vector field type is accepted
+		$body = file_get_contents( 'php://input' );
+		if ( strpos( $body, '"knn_vector"' ) === false || strpos( $body, 'dense_vector' ) !== false ) {
+			$status = 400;
+		}
+	}
+	http_response_code( $status );
 	if ( $index === 'raced' ) {
 		echo '{"error":{"type":"resource_already_exists_exception"}}';
 	}

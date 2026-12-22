@@ -149,12 +149,7 @@ class PageIndexUpdater {
 					"content_vectors" => [
 						"type" => "nested",
 						"properties" => [
-							"vector" => [
-								"type" => "dense_vector",
-								"dims" => $dimensions,
-								"index" => true,
-								"similarity" => "cosine"
-							],
+							"vector" => WandaSemanticDiscovery::vectorFieldMapping( $dimensions ),
 							"chunk_index" => [ "type" => "integer" ]
 						]
 					]
