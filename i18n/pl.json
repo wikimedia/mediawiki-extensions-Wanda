@@ -79,5 +79,6 @@
 	"wanda-api-error-edit-notitle": "Do edycji wymagany jest prawidłowy tytuł strony docelowej.",
 	"wanda-api-error-edit-failed": "Nie udało się zapisać zmian.",
 	"apihelp-wandaedit-summary": "Wyświetl podgląd lub wprowadź zmiany wspomagane sztuczną inteligencją na stronie wiki za pomocą rozszerzenia Wanda.",
-	"wanda-api-error-rate-limit": "Wysłano zbyt wiele próśb. Poczekaj chwilę, zanim spróbujesz ponownie."
+	"wanda-api-error-rate-limit": "Wysłano zbyt wiele próśb. Poczekaj chwilę, zanim spróbujesz ponownie.",
+	"wanda-api-error-budget-exceeded": "Osiągnięto dzienny limit $1 tokenów. Pozostałe tokeny na dziś: $2. Twój limit odnowi się o północy czasu UTC."
 }
