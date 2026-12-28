@@ -201,6 +201,10 @@ The index is created on first use if it does not exist. The name must be a valid
 
 After setting or changing the name, run `ReindexAllPages.php`. Documents in the previous index are not moved.
 
+#### Using CirrusSearch's Server
+
+If `$wgWandaSearchEngineUrl` is not set and [CirrusSearch](https://www.mediawiki.org/wiki/Extension:CirrusSearch) is configured, Wanda uses the same server and login as CirrusSearch, and an index named after CirrusSearch's index base name followed by `_wanda`. The server must run OpenSearch. To prevent this, set `$wgWandaSearchEngineUrl`, to `''` if there is no server for Wanda.
+
 #### Secured Search Engine
 
 If your search engine requires a login, add the credentials to `LocalSettings.php`:

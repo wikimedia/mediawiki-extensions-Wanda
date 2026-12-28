@@ -319,6 +319,7 @@
 		"ChangeTagsListActive": "MediaWiki\\Extension\\Wanda\\Hooks\\ChangeTagHooks::onChangeTagsListActive",
 		"RecentChange_save": "MediaWiki\\Extension\\Wanda\\Hooks\\ChangeTagHooks::onRecentChange_save"
 	},
+	"callback": "MediaWiki\\Extension\\Wanda\\CirrusSearchDefaults::onRegistration",
 	"config": {
 		"WandaShowPopup": true,
 		"WandaEnableAttachments": true,
